@@ -411,6 +411,12 @@ def where_of(module, addr):
     return f"0x{addr:08X}" if module == "code.bin" else f"{module}:0x{addr:08X}"
 
 
+def canonical(where):
+    """a <where> as where_of writes it: code.bin:0x0010ae4c and 0x0010AE4C are one function."""
+    module, _, addr = where.rpartition(":")
+    return where_of(module or "code.bin", int(addr, 16))
+
+
 _elsewhere = None
 
 
@@ -426,7 +432,7 @@ def matched_elsewhere():
     out = set()
     for d in json.loads(path.read_text(encoding="utf-8")):
         if d["status"] == "match" and "/generated/dtors_" not in d["source"].replace("\\", "/"):
-            out.add(d["where"])
+            out.add(canonical(d["where"]))
     _elsewhere = out
     return out
 
@@ -897,8 +903,8 @@ def programs(modules):
 
 
 def named_in(path):
-    """[(where, symbol)] of the //! lines of a file."""
-    return re.findall(r"^//! (\S+) (\S+)", path.read_text(encoding="utf-8"), re.M)
+    """[(where, symbol)] of the //! lines of a file, the wheres as where_of writes them."""
+    return [(canonical(w), sym) for w, sym in re.findall(r"^//! (\S+) (\S+)", path.read_text(encoding="utf-8"), re.M)]
 
 
 def entry_items(entries):

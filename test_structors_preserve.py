@@ -146,6 +146,17 @@ class Preserve(unittest.TestCase):
             self.assertEqual(p.files(), {"dtors_000.cpp": ["0x00100000"]})
             self.assertIn(("moved", "0x00200000", "dtors_001.cpp"), p.changes())
 
+    def test_NEW_duplicate_spelled_another_way(self):
+        # a person's source names 0x00200000 as code.bin:0x00200000: it is the same function
+        found = [entry("ns::A", "0x00100000")]
+        with Project(found, {"0x00100000", "0x00200000"}, done={"0x00200000"}) as p:
+            p.done = {structors.canonical("code.bin:0x00200000")}
+            earlier_file(p.generated, "dtors_001", ("0x00200000", "nn::Lib"))
+            p.run()
+            self.assertIn(("moved", "0x00200000", "dtors_001.cpp"), p.changes())
+        self.assertEqual(structors.canonical("code.bin:0x0010ae4c"), "0x0010AE4C")
+        self.assertEqual(structors.canonical("DllA:0x180"), "DllA:0x00000180")
+
     def test_NEW_earlier_file_that_no_longer_matches_is_removed_and_said(self):
         found = [entry("ns::A", "0x00100000")]
         with Project(found, {"0x00100000"}) as p:
