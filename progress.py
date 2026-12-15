@@ -171,9 +171,8 @@ def main():
     if total:
         print(f"matched: {done} of {total} bytes of code, import stubs left out ({100 * done / total:.4f}%)")
         own = 0
-        for where, nbytes in matched.items():
-            module, _, off = where.rpartition(":")
-            if config.own(functable.library(module or "code.bin", int(off, 16))):
+        for (module, start), nbytes in matched.items():
+            if config.own(functable.library(module, start)):
                 own += nbytes
         print(f"of the game's own code ({', '.join(config.OWN)}, unknown): {own} of {target} bytes ({100 * own / target:.4f}%)")
 
