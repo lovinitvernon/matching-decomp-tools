@@ -17,7 +17,9 @@ Python of a venv that has pyghidra). a line per function: module, start, end, bo
 
 addresses and names only: nothing of the game's code is in the file. starts
 that Ghidra misses go in config/<version>/extra_starts.txt (module address
-[thumb]), and are merged here.
+[thumb]), and are merged here, with those tools/starts.py writes to
+discovered_starts.txt (same form): a start merged so has body 0 until Ghidra
+analyses it.
 """
 import csv
 import json
@@ -59,12 +61,13 @@ def code_range(module):
 
 def extra_starts():
     out = {}
-    path = config.CONFIG / "extra_starts.txt"
-    if path.exists():
-        for line in path.read_text(encoding="utf-8").splitlines():
-            parts = line.split("#")[0].split()
-            if len(parts) >= 2:
-                out.setdefault(parts[0], []).append((int(parts[1], 16), "thumb" if "thumb" in parts[2:] else "arm"))
+    for name in ("extra_starts.txt", "discovered_starts.txt"):
+        path = config.CONFIG / name
+        if path.exists():
+            for line in path.read_text(encoding="utf-8").splitlines():
+                parts = line.split("#")[0].split()
+                if len(parts) >= 2:
+                    out.setdefault(parts[0], []).append((int(parts[1], 16), "thumb" if "thumb" in parts[2:] else "arm"))
     return out
 
 

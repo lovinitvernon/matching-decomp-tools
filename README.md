@@ -44,6 +44,7 @@ The function table:
 | Tool | What |
 | --- | --- |
 | `functable.py` | the function table from a Ghidra project (needs `local/ghidra_server.py`) |
+| `starts.py` | starts nothing calls (vtable slots, the relative init array), for `functable.py` to merge; `--check` reports them only |
 | `tailstarts.py` | starts hidden by a tail call the linker made a NOP |
 | `unreached.py` | starts hidden after code the function before never reaches |
 | `bounds.py` | the scope of unnamed functions from the order of the names (armlink sorts sections) |
