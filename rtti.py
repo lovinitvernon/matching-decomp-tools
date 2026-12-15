@@ -87,15 +87,31 @@ class Executable(Space):
         return self.image.in_text(at & ~1)
 
     def kinds(self):
-        return {self.exports[n] + 8: k for n, k in KINDS.items() if n in self.exports}
+        """{address point: kind} of the __cxxabiv1 type_info vtables. from their _ZTV exports;
+        a kind whose _ZTV is not exported is the one vtable whose type_info slot is the kind's
+        exported _ZTI (offset-to-top 0, first slot code). more than one candidate: left out."""
+        found = {self.exports[n] + 8: k for n, k in KINDS.items() if n in self.exports}
+        missing = set(KINDS.values()) - set(found.values())
+        tis = {self.exports["_ZTI" + n[4:]]: k for n, k in KINDS.items()
+               if k in missing and "_ZTI" + n[4:] in self.exports}
+        hits = {}
+        for lo, hi in self.ranges:
+            for at in range(lo + 8, hi, 4):
+                t = self.image.word(at - 4)
+                if t in tis and self.image.word(at - 8) == 0 and self.is_code(self.image.word(at)):
+                    hits.setdefault(tis[t], []).append(at)
+        found.update({ats[0]: k for k, ats in hits.items() if len(ats) == 1})
+        return found
 
     def named(self, name):
         return self.exports.get(name)
 
 
 class Module(Space):
-    def __init__(self, cro, others):
+    def __init__(self, cro, others, static_kinds=None):
         self.cro, self.name, self.others = cro, cro.path.stem, others
+        # a type_info vptr imported from static.crs: {address point in code.bin: kind}
+        self.static_kinds = {a: n for n, k in KINDS.items() for a, k2 in (static_kinds or {}).items() if k == k2}
         self.internal = cro.internal()
         self.imports = cro.imports()
         segs = [s for s in cro.segments if s[2] in (1, 2) and s[1]]
@@ -110,6 +126,9 @@ class Module(Space):
                 return "name", (symbol, addend)
             other = self.others.get(source)
             where = other.tag(symbol) if other else None
+            if other is not None and other.path.suffix == ".crs" and where is not None \
+                    and where + addend in self.static_kinds:
+                return "name", (self.static_kinds[where + addend], 8)
             return "far", ((other.path.stem if other else source, where), addend)
         return "raw", self.cro.u32(at)
 
@@ -190,10 +209,13 @@ def main():
     static = mods.pop("static", None) or next(m for m in mods.values() if m.path.suffix == ".crs")
     mods = {n: m for n, m in mods.items() if m.path.suffix == ".cro"}
     exe = Executable(static)
-    spaces = [exe] + [Module(m, mods) for m in mods.values()]
+    kinds = exe.kinds()
+    others = dict(mods)
+    others["|static|"] = static     # a module's imports from static.crs resolve
+    spaces = [exe] + [Module(m, others, kinds) for m in mods.values()]
     found = {}
     for space in spaces:
-        found[space.name] = scan(space, exe.kinds() if space is exe else {})
+        found[space.name] = scan(space, kinds if space is exe else {})
         print(f"{space.name}: {len(found[space.name][0])} classes, {len(found[space.name][1])} vtables", flush=True)
 
     # a base or a vtable's class, as a name
