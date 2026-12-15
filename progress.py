@@ -33,6 +33,12 @@ INCLUDE = re.compile(r'^\s*#\s*include\s*"([^"]+)"', re.M)
 CACHE = config.BUILD / "progress_cache.json"
 
 
+def where_key(where):
+    """(module, address) of a <where>: code.bin's spelled with or without its name, any case."""
+    module, _, addr = where.rpartition(":")
+    return module or "code.bin", int(addr, 16)
+
+
 def check_files(names):
     """compile in workers; only the parent reads and writes the SQLite cache."""
     groups = {}
@@ -136,11 +142,12 @@ def main():
     (config.BUILD / "report.txt").write_text("status  where                   bytes diff open  source  symbol\n" + "\n".join(rows) + "\n",
                                              encoding="utf-8")
     (config.BUILD / "report.json").write_text(json.dumps(records, indent=1), encoding="utf-8")
-    # a function two sources match counts once (the same address in two files)
+    # a function two sources match counts once (the same address in two files, however its
+    # <where> is spelled: 0x00100000 and code.bin:0x00100000 are one function)
     matched = {}
     for r in records:
         if r["status"] == "match":
-            matched.setdefault(r["where"], r["bytes"])
+            matched.setdefault(where_key(r["where"]), r["bytes"])
     twice = totals.get("match", 0) - len(matched)
     if twice:
         print(f"{twice} matches of functions another source also matches (counted once)")
