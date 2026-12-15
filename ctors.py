@@ -26,15 +26,23 @@ import cro as crolib
 import functable
 
 
+def read_vtables(path):
+    """({(module, vtable): (class, top)}, {(module, class): {slot targets}}) of vtables.csv. a
+    vtable listed again under another name (an alias kept for sources that use it) keeps
+    its first name."""
+    vtables, slots = {}, {}
+    with open(path, encoding="utf-8", newline="") as f:
+        for r in csv.DictReader(f):
+            key = (r["module"], int(r["vtable"], 16))
+            vtables.setdefault(key, (r["class"], int(r["top"])))
+            slots.setdefault((r["module"], r["class"]), set()).add(r["target"])
+    return vtables, slots
+
+
 def main():
     config.options(__doc__)
     table = functable.table()
-    vtables, slots = {}, {}
-    with open(config.CONFIG / "vtables.csv", encoding="utf-8", newline="") as f:
-        for r in csv.DictReader(f):
-            key = (r["module"], int(r["vtable"], 16))
-            vtables[key] = (r["class"], int(r["top"]))
-            slots.setdefault((r["module"], r["class"]), set()).add(r["target"])
+    vtables, slots = read_vtables(config.CONFIG / "vtables.csv")
     by_module = {}
     for (module, vtable), info in vtables.items():
         by_module.setdefault(module, {})[vtable] = info

@@ -165,9 +165,15 @@ def load(interfaces=False):
         return known[cls]
 
     vtables = {}       # (module, vtable) -> (class, top, [(target, name)])
+    aliases = {}       # a second name of a vtable's class -> the first one
     with open(config.CONFIG / "vtables.csv", encoding="utf-8", newline="") as f:
         for r in csv.DictReader(f):
             v = vtables.setdefault((r["module"], r["vtable"]), (r["class"], int(r["top"]), []))
+            if r["class"] != v[0]:
+                # the same vtable under another name (kept for sources that use it): its rows
+                # are an alias of the first name, not more slots
+                aliases.setdefault(r["class"], v[0])
+                continue
             v[2].append((r["target"], r["name"]))
 
     # each class's primary vtable: the longest one with top 0
@@ -230,6 +236,7 @@ def load(interfaces=False):
     m = Model()
     m.rows, m.index, m.parents, m.vtables, m.primary = rows, index, parents, vtables, primary
     m.slot_name, m.introducer, m.target_function, m.up = slot_name, introducer, target_function, up
+    m.aliases = aliases
     return m
 
 
@@ -462,7 +469,7 @@ def main():
         row["slot"] = str(i) if top == 0 else f"{top}:{i}"
         if top == 0:
             method = slot_name.get((introducer(owner, i), i))
-            if destructors.get(where) == owner:
+            if m.aliases.get(destructors.get(where), destructors.get(where)) == owner:
                 method = "~"
             row["method"] = ("~" + plain(owner).rsplit("::", 1)[-1] if method == "~" else method) if method else f"vf{i}"
         else:
