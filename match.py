@@ -426,7 +426,7 @@ def compare(image, addr, code, relocs, obj):
                 if where is None and local:
                     # a static of this file has no name to check: it must at least be data of
                     # the same kind in the module (written data for .data and .bss, else constant)
-                    kind = image.segment_kind(loaded[1])
+                    kind = image.target_kind(addr + off)
                     mine_kind = obj.sections[sym["section"]]["name"]
                     wanted = (1,) if mine_kind.startswith((".constdata", ".conststring", ".rodata")) else (2, 3)
                     if kind not in wanted:

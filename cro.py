@@ -75,6 +75,19 @@ class Cro:
                 out[target] = (self.segments[segment][0] + self.u32(entry + 8)) & 0xFFFFFFFF
         return out
 
+    def internal_kinds(self):
+        """{file offset: kind of the segment it points into} of the internal relocations. the
+        address internal() gives is the segment's start plus the offset, and .bss starts at 0
+        in the file: a .bss address is also a file offset of the header or the code, so only
+        the relocation says which segment it is in."""
+        out = {}
+        for entry in self.table(0x128, 0x12C, 12):
+            tag, kind, segment = struct.unpack_from("<IBB", self.data, entry)
+            target = self.tag(tag)
+            if kind in ABSOLUTE and target is not None and segment < len(self.segments):
+                out[target] = self.segments[segment][2]
+        return out
+
     def imports(self):
         """{file offset: (source, symbol, addend)}: source is None and symbol a name for a named
         import, else source is the exporting module's name and symbol a segment tag of it."""

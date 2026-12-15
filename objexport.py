@@ -188,7 +188,7 @@ def export_function(writer, image, where, symbol, names, section=None):
                 if loaded is None:
                     continue
                 if loaded[0] == "here":
-                    writer.reloc(base + off, R_ARM_ABS32, name(loaded[1], image.in_code(loaded[1])))
+                    writer.reloc(base + off, R_ARM_ABS32, name(loaded[1], image.target_kind(at) == 0))
                     struct.pack_into("<I", writer.text, base + off, 0)
                 elif loaded[0] == "name":
                     writer.reloc(base + off, R_ARM_ABS32, loaded[1][0])
