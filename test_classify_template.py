@@ -11,11 +11,10 @@ import unittest
 from unittest.mock import patch
 
 import classify
-import itanium
 
 
 def library(cls):
-    return classify.library_of(itanium.readable(cls) + "::x")
+    return classify.class_library(cls)
 
 
 class TemplateLibrary(unittest.TestCase):
@@ -35,6 +34,7 @@ class TemplateLibrary(unittest.TestCase):
     def test_PINNED_plain_class(self):
         self.assertEqual(library("nn::fnd::Heap"), "sdk")
         self.assertEqual(library("app::Window"), "game")
+        self.assertEqual(library(""), "")
 
 
 if __name__ == "__main__":

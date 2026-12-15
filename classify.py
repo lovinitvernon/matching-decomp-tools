@@ -118,6 +118,12 @@ def library_of(name):
     return LIBRARY.get(ns, "game")
 
 
+def class_library(cls):
+    """the library of a class's name (functions.csv's class): a template class is kept mangled
+    (rtti.py), its library is its demangled name's."""
+    return library_of(itanium.readable(cls) + "::x") if cls else ""
+
+
 def basename(name):
     if not name:
         return None
@@ -490,8 +496,7 @@ def main():
         if r["name"] == "nnroControlObject_":
             r["library"] = "sdk"
             continue
-        # a template class is kept mangled (rtti.py): its library is its demangled name's
-        lib = library_of(r["name"]) or library_of(itanium.readable(r["class"]) + "::x" if r["class"] else "")
+        lib = library_of(r["name"]) or class_library(r["class"])
         if not lib and r["module"] != "code.bin":
             lib = "game?"
         r["library"] = lib
