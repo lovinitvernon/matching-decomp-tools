@@ -931,7 +931,7 @@ def text_of(chunk, note):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--max", type=int, default=64)
+    p.add_argument("--max", type=int, default=config.TINY_MAX)
     p.add_argument("--module", nargs="*")
     p.add_argument("--dry", action="store_true", help="only count what can be read")
     a = p.parse_args()

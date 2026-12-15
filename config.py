@@ -80,6 +80,7 @@ TOOLCHAIN = ROOT / "toolchain"
 LIBRARIES = dict(PROJECT.get("libraries", {}))           # first namespace of a name -> library
 LIBRARY_FILES = dict(PROJECT.get("library_files", {}))   # a source file's name -> library
 PATHS = {k: (ROOT / v).resolve() for k, v in PROJECT.get("paths", {}).items()}
+TINY_MAX = int(PROJECT.get("tiny", {}).get("max", 64))   # default --max for tiny.py and refresh.py --derive
 
 
 def own(library):
