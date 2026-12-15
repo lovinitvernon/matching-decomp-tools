@@ -20,6 +20,18 @@ that Ghidra misses go in config/<version>/extra_starts.txt (module address
 [thumb]), and are merged here, with those tools/starts.py writes to
 discovered_starts.txt (same form): a start merged so has body 0 until Ghidra
 analyses it.
+
+a start of Ghidra's that is not one goes in config/<version>/excluded_starts.txt, with
+the evidence on its line, one of:
+
+  <module> <address>  # inside <start>: <evidence>   code of the function at <start>
+  <module> <address>  # data: <evidence>             not code (a literal pool, a string)
+
+the entry is then left out, and the function before it ends at the next start (with
+that code or data). an exclusion without its evidence, one of a start that is also
+listed above, named (an export or a name of ours) or matched (matched.csv), and an
+`inside` whose function is not the start before it once excluded, stop the build.
+an exclusion of an address that is not a start is reported, and changes nothing.
 """
 import csv
 import json
@@ -71,9 +83,80 @@ def extra_starts():
     return out
 
 
+EXCLUSION = re.compile(r"^\s*(inside\s+([0-9A-Fa-f]+)|data)\s*:\s*\S")
+
+
+def excluded_starts(path=None):
+    """{module: {start: (kind, inside or None, line)}} of excluded_starts.txt; stops on a line
+    without its evidence."""
+    path = path or config.CONFIG / "excluded_starts.txt"
+    out = {}
+    if not path.exists():
+        return out
+    for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        code, _, note = line.partition("#")
+        parts = code.split()
+        if not parts:
+            continue
+        m = EXCLUSION.match(note)
+        if len(parts) != 2 or not m:
+            raise SystemExit(f"{path.name}:{n}: '<module> <address>  # inside <start>: ...' or '# data: ...' "
+                             f"(the evidence is required): {line.strip()}")
+        kind = "inside" if m.group(2) else "data"
+        out.setdefault(parts[0], {})[int(parts[1], 16)] = (kind, int(m.group(2), 16) if m.group(2) else None, n)
+    return out
+
+
+def matched_starts(path=None):
+    """{(module, start)} of the ledger (config/<version>/matched.csv), or an empty set."""
+    path = path or config.CONFIG / "matched.csv"
+    out = set()
+    if path.exists():
+        with open(path, encoding="utf-8", newline="") as f:
+            for r in csv.DictReader(f):
+                module, _, at = (r.get("where") or "").rpartition(":")
+                try:
+                    out.add((module or "code.bin", int(at, 16)))
+                except ValueError:
+                    pass
+    return out
+
+
+def merge(module, funcs, extra, excluded, matched=frozenset()):
+    """funcs ({start: [body_end, body, mode, kind, name]}, Ghidra's) with the extra starts
+    ([(start, mode)]) added and the excluded ones ({start: (kind, inside, line)}) left out.
+    returns (funcs, notes): notes are the exclusions of addresses that are not starts."""
+    funcs = dict(funcs)
+    listed = {s for s, _ in extra}
+    for start, mode in extra:
+        funcs.setdefault(start, [start, 0, mode, "-", ""])
+    notes = []
+    for start, (kind, inside, line) in sorted(excluded.items()):
+        where = f"excluded_starts.txt:{line}: {module} {start:08X}"
+        if start in listed:
+            raise SystemExit(f"{where} is also an extra or discovered start")
+        if (module, start) in matched:
+            raise SystemExit(f"{where} is a matched function's start (matched.csv)")
+        if start not in funcs:
+            notes.append(f"{where}: not a start, nothing excluded")
+            continue
+        if funcs[start][4] and not UNNAMED.match(funcs[start][4]):
+            raise SystemExit(f"{where} is named ({funcs[start][4]}): a named entry is not excluded")
+    present = {s: v for s, v in excluded.items() if s in funcs}
+    for start in present:
+        del funcs[start]
+    for start, (kind, inside, line) in sorted(present.items()):
+        if kind == "inside":
+            before = max((s for s in funcs if s < start), default=None)
+            if before != inside:
+                raise SystemExit(f"excluded_starts.txt:{line}: {module} {start:08X} is inside {inside:08X}, "
+                                 f"but the start before it is {'none' if before is None else f'{before:08X}'}")
+    return funcs, notes
+
+
 def build():
     programs = [p.strip().rsplit("/", 1)[-1] for p in query(["programs"]).splitlines() if p.strip().startswith("/")]
-    extra, rows = extra_starts(), []
+    extra, excluded, matched, rows = extra_starts(), excluded_starts(), matched_starts(), []
     for program in programs:
         module = program[:-4] if program.endswith(".cro") else program
         try:
@@ -89,8 +172,9 @@ def build():
             start = int(parts[0], 16)
             if lo <= start < hi:
                 funcs[start] = [int(parts[1], 16), int(parts[2]), parts[3], parts[4], parts[5].strip()]
-        for start, mode in extra.get(module, []):
-            funcs.setdefault(start, [start, 0, mode, "-", ""])
+        funcs, notes = merge(module, funcs, extra.get(module, []), excluded.get(module, {}), matched)
+        for note in notes:
+            print(note)
         starts = sorted(funcs)
         for i, start in enumerate(starts):
             body_end, body, mode, kind, name = funcs[start]
