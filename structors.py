@@ -811,30 +811,34 @@ def main():
                    "functions inline, and the base's copies this file emits; each named one matches")
     note_plain = "written by tools/structors.py: destructors and constructors from the headers; each matches"
     done = matched_elsewhere()
+    # every program with candidates, or with files of an earlier run
+    names = sorted(set(by_module) | {m for m in programs(a.module)
+                                     if any((config.program_dir(m) / "generated").glob("dtors_*.cpp"))})
     earlier = {}                        # module -> {earlier file: [(where, symbol)]}
-    for module in sorted(by_module):
+    for module in names:
         out = config.program_dir(module) / "generated"
-        earlier[module] = {} if a.replace else {path: named_in(path) for path in sorted(out.glob("dtors_*.cpp"))}
+        earlier[module] = {path: named_in(path) for path in sorted(out.glob("dtors_*.cpp"))}
+        keeps.setdefault(module, [])
     # what each earlier file matches now (from the cache when nothing changed)
-    paths = [(module, path) for module in sorted(by_module) for path in earlier[module]]
+    paths = [(module, path) for module in names for path in earlier[module]]
     checked = match.check_parallel([(path, earlier[module][path]) for module, path in paths])   # read, not written
     good = {path: {w for (w, _), r in zip(earlier[module][path], results) if r[0] == "match"}
             for (module, path), (results, _) in zip(paths, checked)}
-    kept = {module: {} for module in by_module}             # earlier file kept -> what it matches
+    kept = {module: {} for module in names}             # earlier file kept -> what it matches
     while True:
-        staged = stage_files(by_module, keeps, hosted, kept, work, note_inline, note_plain)
+        staged = stage_files(names, keeps, hosted, kept, work, note_inline, note_plain)
         more = False
-        for module in sorted(by_module):
+        for module in names:
             new = {w for _, entries in staged[module] for w, _ in entry_items(entries)}
             for path in earlier[module]:
-                if path in kept[module] or good[path] <= new | done:
+                if a.replace or path in kept[module] or good[path] <= new | done:
                     continue
                 kept[module][path] = good[path]
                 more = True
         if not more:
             break
     changes = []
-    for module in sorted(by_module):
+    for module in names:
         out = config.program_dir(module) / "generated"
         out.mkdir(parents=True, exist_ok=True)
         keep_files = kept[module]
@@ -866,7 +870,7 @@ def main():
             changes.append(("moved" if w in done else "removed", w, path.name))
         count = sum(len(entry_items(e)) for _, e in new_files)
         won += count
-        print(f"{module}: {count} of {sum(len(i) for _, i, *_ in by_module[module])}"
+        print(f"{module}: {count} of {sum(len(i) for _, i, *_ in by_module.get(module, []))}"
               + (f"; {len(kept_where)} kept in {len(keep_files)} earlier files" if keep_files else ""), flush=True)
         lost = {w for e in keeps[module] for w, _ in e[1]} - set(new) - set(kept_where)
         skipped += [(w, "matches alone, not beside the other classes of its file") for w in sorted(lost)]
@@ -883,6 +887,13 @@ def main():
           f"{len(skipped)} left (build/{config.VERSION}/structors_skipped.txt, structors_changes.txt)")
     if count["removed"] or count["duplicate"] or count["stale"]:
         print("removed, duplicate or stale functions: see structors_changes.txt")
+
+
+def programs(modules):
+    """the programs of functions.csv, or those given (--module)."""
+    if modules:
+        return sorted(modules)
+    return sorted({module for module, _ in tables().rows})
 
 
 def named_in(path):
@@ -912,11 +923,11 @@ def without(entries, gone):
     return out
 
 
-def stage_files(by_module, keeps, hosted, kept, work, note_inline, note_plain):
+def stage_files(names, keeps, hosted, kept, work, note_inline, note_plain):
     """{module: [(name, entries)]} written and checked in build/<version>/structors/out/<program>/,
     without the functions the earlier files kept match."""
     files = []                          # (module, out folder, name, entries, note)
-    for module in sorted(by_module):
+    for module in names:
         gone = {w for matched in kept[module].values() for w in matched}
         out = work / "out" / module.replace(".", "_")
         out.mkdir(parents=True, exist_ok=True)
@@ -929,7 +940,7 @@ def stage_files(by_module, keeps, hosted, kept, work, note_inline, note_plain):
             files.append((module, out, f"dtors_{i // CHUNK:03}", plain[i:i + CHUNK], note_plain))
     checked = match.check_parallel([(out / f"{name}.cpp", entry_items(entries), source(entries, note))
                                     for _, out, name, entries, note in files])
-    staged = {module: [] for module in by_module}
+    staged = {module: [] for module in names}
     for (module, out, name, entries, note), (results, _) in zip(files, checked):
         if all(r[0] == "match" for r in results):
             (out / f"{name}.cpp").write_text(source(entries, note), encoding="utf-8", newline="\n")
