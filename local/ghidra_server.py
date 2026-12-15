@@ -41,6 +41,14 @@ Commands:
     signatures <file>      lines `<program> <offset> <C prototype>`: the
                            function there gets that name and prototype,
                            with the types already in the program (saved)
+    starts [--keep] <file>...  lines `<module> <address> [thumb]` (extra_starts.txt,
+                           discovered_starts.txt): each start disassembled in its
+                           mode and made a function; the function it was inside
+                           gets its body again (saved). Ghidra's instructions there
+                           in the other mode are cleared first, unless --keep
+    unstarts <file>        lines of excluded_starts.txt: the function there is
+                           removed (its symbol kept), and the one before gets
+                           its body again (saved)
     stop                   ends the server
 
 <f> is a hex address in the executable, <module>.cro:<hex offset> for one in
@@ -624,6 +632,115 @@ class Server:
             self._save(program, "names", lambda: function.setName(parts[2], SourceType.USER_DEFINED))
             done += 1
         return f"{done} named, {kept} kept their names\n"
+
+    def _program_of(self, module):
+        name = module if module == EXECUTABLE or module.endswith(".cro") else module + ".cro"
+        return self.program(name)[0] if name in self.paths else None
+
+    def _rebody(self, program, function):
+        from ghidra.app.cmd.function import CreateFunctionCmd
+        if function is not None:
+            CreateFunctionCmd.fixupFunctionBody(program, function, self.monitor)
+
+    def cmd_starts(self, *paths):
+        """each listed start disassembled in its mode and made a function; the function it
+        was inside gets its body again (saved once per program)"""
+        force = "--keep" not in paths
+        paths = [p for p in paths if p != "--keep"]
+        from java.math import BigInteger
+        from ghidra.app.cmd.disassemble import DisassembleCommand
+        from ghidra.app.cmd.function import CreateFunctionCmd
+        from ghidra.program.model.lang import RegisterValue
+        todo = {}
+        for path in paths:
+            for line in open(path, encoding="utf-8"):
+                parts = line.split("#")[0].split()
+                if len(parts) >= 2:
+                    todo.setdefault(parts[0], []).append((int(parts[1], 16), "thumb" in parts[2:]))
+        made = kept = conflict = 0
+        out = []
+        for module, items in sorted(todo.items()):
+            program = self._program_of(module)
+            if program is None:
+                out.append(f"{module}: not in the project ({len(items)} starts)")
+                continue
+            space = program.getAddressFactory().getDefaultAddressSpace()
+            fm, listing = program.getFunctionManager(), program.getListing()
+            tmode = program.getProgramContext().getRegister("TMode")
+            counts = [0, 0, 0]
+
+            def mode_of(at):
+                v = program.getProgramContext().getRegisterValue(tmode, at)
+                return None if v is None or not v.hasValue() else v.getUnsignedValueIgnoreMask().intValue() == 1
+
+            def change():
+                for start, thumb in sorted(items):
+                    at = space.getAddress(start)
+                    if fm.getFunctionAt(at) is not None and mode_of(at) in (None, thumb):
+                        counts[1] += 1
+                        continue
+                    wrong = listing.getInstructionContaining(at)
+                    if wrong is not None and (wrong.getAddress() != at or mode_of(at) != thumb):
+                        if not force:
+                            out.append(f"{module} {start:08X}: inside an instruction of Ghidra's, left alone")
+                            counts[2] += 1
+                            continue
+                        # the list's mode is the game's (a slot's low bit, an init entry): Ghidra's
+                        # instructions there in the other mode are cleared, as far as they run on
+                        if fm.getFunctionAt(at) is not None:
+                            fm.removeFunction(at)
+                        end, other = at, wrong.getAddress()
+                        while wrong is not None and mode_of(wrong.getAddress()) == mode_of(other):
+                            end = wrong.getMaxAddress()
+                            wrong = listing.getInstructionAfter(end)
+                            if wrong is not None and wrong.getAddress() != end.add(1):
+                                break
+                        listing.clearCodeUnits(other, end, False)
+                        out.append(f"{module} {start:08X}: Ghidra's other-mode code cleared to {end.getOffset():08X}")
+                    host = fm.getFunctionContaining(at)
+                    if listing.getInstructionAt(at) is None:
+                        listing.clearCodeUnits(at, at, False)
+                        program.getProgramContext().setRegisterValue(
+                            at, at, RegisterValue(tmode, BigInteger.valueOf(1 if thumb else 0)))
+                        DisassembleCommand(at, None, True).applyTo(program, self.monitor)
+                    CreateFunctionCmd(at).applyTo(program, self.monitor)
+                    self._rebody(program, host)
+                    if fm.getFunctionAt(at) is None:
+                        out.append(f"{module} {start:08X}: Ghidra made no function")
+                        counts[2] += 1
+                    else:
+                        counts[0] += 1
+            self._save(program, "starts", change)
+            made += counts[0]; kept += counts[1]; conflict += counts[2]
+        out.append(f"{made} made, {kept} were starts, {conflict} not made")
+        return "\n".join(out) + "\n"
+
+    def cmd_unstarts(self, path):
+        """each excluded start's function removed, and the one before given its body again (saved)"""
+        removed = absent = 0
+        for line in open(path, encoding="utf-8"):
+            parts = line.split("#")[0].split()
+            if len(parts) != 2:
+                continue
+            program = self._program_of(parts[0])
+            if program is None:
+                continue
+            at = program.getAddressFactory().getDefaultAddressSpace().getAddress(int(parts[1], 16))
+            fm = program.getFunctionManager()
+            if fm.getFunctionAt(at) is None:
+                absent += 1
+                continue
+
+            def change():
+                fm.removeFunction(at)
+                before = fm.getFunctionContaining(at.subtract(1))
+                if before is None:
+                    earlier = fm.getFunctions(at, False)
+                    before = earlier.next() if earlier.hasNext() else None
+                self._rebody(program, before)
+            self._save(program, f"not a start {parts[1]}", change)
+            removed += 1
+        return f"{removed} removed, {absent} were not starts\n"
 
     def handle(self, args):
         if not args:
