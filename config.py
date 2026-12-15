@@ -207,6 +207,18 @@ class Image:
             return ("name", (symbol, addend)) if source is None else ("far", (source, symbol, addend))
         return None
 
+    def target_kind(self, addr):
+        """the kind of segment (0 code, 1 constant data, 2 data, 3 bss) the word at addr points
+        into, from its relocation; None when the loader does not fill it from this module. use
+        it, not segment_kind, for a pointer the loader writes: a module's .bss addresses start
+        at 0 and so are also file offsets of its header and code."""
+        if self.name == "code.bin":
+            return None
+        self.reloc(0)
+        if not hasattr(self, "_target_kinds"):
+            self._target_kinds = self._cro.internal_kinds()
+        return self._target_kinds.get(addr)
+
     def in_code(self, addr):
         if self.name == "code.bin":
             return self.in_text(addr)

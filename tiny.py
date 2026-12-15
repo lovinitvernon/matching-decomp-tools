@@ -130,7 +130,7 @@ class Function:
             if loaded is None:
                 return ("const", im.word(at))
             if loaded[0] == "here":
-                if im.in_code(loaded[1]):
+                if im.target_kind(at) == 0:
                     raise Skip("text pointer")
                 symbol = f"data_{self.module}_{loaded[1]:08X}"
             elif loaded[0] == "name" and loaded[1][1] == 0 and re.fullmatch(r"[A-Za-z_]\w*", loaded[1][0]):
