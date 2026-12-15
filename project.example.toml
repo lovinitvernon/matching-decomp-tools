@@ -23,6 +23,10 @@ __cxxabiv1 = "armlib"
 
 [library_files]                  # a source file the game names -> its library
 
+[structors]                      # tools/structors.py
+libraries = ["game"]             # whose classes' structors it writes (default: own); a library's
+                                 # headers may be good enough for it though it is not decompiled
+
 # one person's machine goes in project.local.toml beside this file, kept out of git: its
 # keys take the place of these, section by section. for example:
 #

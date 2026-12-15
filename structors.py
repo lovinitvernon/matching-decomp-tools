@@ -2,7 +2,7 @@
 what their code does besides building or destroying the bases and the members, each kept only if
 it matches.
 
-  python -I tools/structors.py [--module NAME ...] [--dry]
+  python -I tools/structors.py [--module NAME ...] [--dry] [--replace]
 
 constructors: a class whose header declares `X();` (tools/headers.py does when ctors.csv has a
 constructor of it that reads nothing but this) gets `X::X() { ... }` against each of those
@@ -41,8 +41,21 @@ function does not match yet (written without its `//!`, and saying so). only the
 match are kept.
 
 a match proves more than the function: the class's bases and the members that have
-destructors are as the game has them. only the classes of the libraries to decompile, and
-only functions no other source matches yet (build/<version>/report.json, tools/progress.py).
+destructors are as the game has them. only the classes of [structors] libraries (project.toml;
+by default the libraries to decompile), and only functions no other source matches yet
+(build/<version>/report.json, tools/progress.py). a class is tried under its own name, or under
+an alias of its vtable (vtables.csv) when only the alias has a header.
+
+the files of an earlier run are not thrown away blindly: the new files are written and checked
+in build/<version>/structors/out/ first. an earlier file all of whose functions the new ones
+match again (or another source matches now) is replaced; one with a function the new run does
+not match (its class's library is no longer one to write, its header was renamed, ...) is kept
+as it is, if it still matches, and the new files leave its functions out, so that no function
+is written twice. build/<version>/structors_changes.txt lists each function: new, again (in a
+new file), kept (in an earlier file kept), moved (to another source), removed (in no file now:
+its earlier file no longer matches); a function kept that another source matches too is
+`duplicate`, a line of a kept file that no longer matches `stale`. --replace throws every
+earlier file away, as before (and lists what that removes).
 """
 import argparse
 import csv
@@ -54,6 +67,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import config
 import imports
+import itanium
 import match
 import slotargs
 from capstone import Cs, CS_ARCH_ARM, CS_MODE_ARM
@@ -417,8 +431,49 @@ def matched_elsewhere():
     return out
 
 
+_names = None
+
+
+def vtable_names():
+    """{(module, vtable): [its class, then the other names vtables.csv gives it]}: a project
+    may keep a renamed class's old name as alias rows of the same vtable, after the first."""
+    global _names
+    if _names is None:
+        _names = {}
+        with open(config.CONFIG / "vtables.csv", encoding="utf-8", newline="") as f:
+            for r in csv.DictReader(f):
+                names = _names.setdefault((r["module"], int(r["vtable"], 16)), [])
+                if r["class"] not in names:
+                    names.append(r["class"])
+    return _names
+
+
+def is_alias(module, cls):
+    """whether a class's name is a second name of its vtable (an alias row)."""
+    global _aliases
+    if _aliases is None:
+        _aliases = {(m, n) for (m, _), names in vtable_names().items() for n in names[1:]}
+        _aliases -= {(m, names[0]) for (m, _), names in vtable_names().items()}
+    return (module, cls) in _aliases
+
+
+_aliases = None
+
+
+def no_header(cls):
+    """why a class cannot be written from a header of its own, or None."""
+    if itanium.is_mangled_class(cls):
+        return "a template class: no header of its own"
+    if not PLAIN.fullmatch(cls):
+        return "an anonymous class"
+    if header_of(cls) is None:
+        return "no header of its own"
+    return None
+
+
 def candidates(modules):
-    """[(module, class, [(where, symbol)])] and the skipped [(where, reason)]."""
+    """[(module, class, [(where, symbol)])] and the skipped [(where, reason)]. a function is
+    tried under one name: its class's, or an alias's when only that one has a header."""
     lib = {}
     with open(config.CONFIG / "functions.csv", encoding="utf-8", newline="") as f:
         for r in csv.DictReader(f):
@@ -433,30 +488,28 @@ def candidates(modules):
                 continue
             slots.setdefault((r["module"], r["class"]), {}).setdefault(int(r["slot"]), int(addr, 16))
     done = matched_elsewhere()
-    found, skipped = [], []
-    for (module, cls), s in sorted(slots.items()):
+    found, skipped, claimed = [], [], set()
+    # a class's own name before its aliases, so a function goes to the name it has
+    for (module, cls), s in sorted(slots.items(), key=lambda e: (e[0][0], is_alias(*e[0]), e[0][1])):
         if modules and module not in modules:
             continue
         items = []
         for slot in (0, 1):
-            if slot not in s or not config.own(lib.get((module, s[slot]), "?")):
+            if slot not in s or not config.structors_for(lib.get((module, s[slot]), "?")):
                 continue
             where = where_of(module, s[slot])
-            if where in done:
+            if where in done or where in claimed:
                 continue
             items.append((where, slot))
         if not items:
             continue
-        reason = None
-        if not PLAIN.fullmatch(cls):
-            reason = "a template or anonymous class"
-        elif header_of(cls) is None:
-            reason = "no header of its own"
-        elif not declares_destructor(header_of(cls), cls.split("::")[-1]):
+        reason = no_header(cls)
+        if not reason and not declares_destructor(header_of(cls), cls.split("::")[-1]):
             reason = "the header does not declare its destructor out of line"
         if reason:
             skipped += [(w, reason) for w, _ in items]
             continue
+        claimed.update(w for w, _ in items)
         mangled = "".join(f"{len(p)}{p}" for p in cls.split("::"))
         body = ([], set(), [])
         if 0 in s:
@@ -465,7 +518,7 @@ def candidates(modules):
             except Skip as why:
                 body = ([], set(), [], str(why))
         found.append((module, cls, [(w, mangled + ("D1Ev" if slot == 0 else "D0Ev")) for w, slot in items], body))
-    return found, skipped
+    return found, [(w, why) for w, why in skipped if w not in claimed]
 
 
 def declares_default_constructor(path, short):
@@ -477,33 +530,42 @@ def ctor_candidates(modules):
     """[(module, class, [(where, symbol)], body, 'ctor')] of the open default constructors."""
     t = tables()
     done = matched_elsewhere()
-    found, skipped = [], []
+    found, skipped, claimed = [], [], set()
     with open(config.CONFIG / "ctors.csv", encoding="utf-8", newline="") as f:
         rows = [r for r in csv.DictReader(f) if r["kind"] == "ctor"]
     for r in rows:
-        module, cls, addr = r["module"], r["class"], int(r["function"], 16)
+        module, addr = r["module"], int(r["function"], 16)
         if modules and module not in modules:
             continue
         row = t.rows.get((module, addr))
         where = where_of(module, addr)
-        if row is None or not config.own(row["library"]) or where in done or row["mode"] != "arm":
+        if row is None or not config.structors_for(row["library"]) or where in done or where in claimed \
+                or row["mode"] != "arm":
             continue
         got = slotargs.args_of(t.image(module), addr, int(row["end"], 16))
         if got is None or got[0] > 1 or got[1]:
             continue                    # not a default constructor
-        if not PLAIN.fullmatch(cls) or header_of(cls) is None:
-            skipped.append((where, "constructor: no header of its own"))
+        # the class ctors.csv gives, else another name of the vtable it stores (an alias
+        # whose header the project kept): the first one with a header of its own
+        names = [r["class"]]
+        if re.fullmatch(r"[0-9A-Fa-f]+", r["vtable"] or ""):
+            names += [n for n in vtable_names().get((module, int(r["vtable"], 16)), []) if n not in names]
+        with_header = [n for n in names if not no_header(n)]
+        if not with_header:
+            skipped.append((where, "constructor: " + no_header(names[0])))
             continue
-        if not declares_default_constructor(header_of(cls), cls.split("::")[-1]):
+        cls = next((n for n in with_header if declares_default_constructor(header_of(n), n.split("::")[-1])), None)
+        if cls is None:
             skipped.append((where, "constructor: the header does not declare X()"))
             continue
+        claimed.add(where)
         mangled = "".join(f"{len(p)}{p}" for p in cls.split("::"))
         try:
             body = read_body(module, addr, cls, "ctor")
         except Skip as why:
             body = ([], set(), [], str(why))
         found.append((module, cls, [(where, mangled + "C1Ev")], body, "ctor"))
-    return found, skipped
+    return found, [(w, why) for w, why in skipped if w not in claimed]
 
 
 def mangled_name(cls):
@@ -646,6 +708,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--module", nargs="*")
     p.add_argument("--dry", action="store_true", help="only count the candidates")
+    p.add_argument("--replace", action="store_true", help="throw away every earlier dtors_*.cpp, as before")
     a = p.parse_args()                  # argparse stops on an unknown argument
     found, skipped = candidates(a.module)
     found = [f + ("dtor",) for f in found]
@@ -741,49 +804,147 @@ def main():
             keeps[module] = [e for e in keeps[module] if not (e[0] == host[0] and e[3] == host[3])]
             hosted.setdefault(module, []).append(host + ([(base, good)] if good else [],))
 
-    # 3. the files, every program's side by side, each checked as written; one where something
-    # does not match is split (write_checked), one at a time
-    files = []                          # (module, out folder, name, entries, note)
+    # 3. the files, every program's side by side, each checked as written in build/: one where
+    # something does not match is split (write_checked); then reconciled with the files of an
+    # earlier run (the earlier file kept when the new ones lose one of its functions)
     note_inline = ("written by tools/structors.py: a class built on a base whose header defines virtual "
                    "functions inline, and the base's copies this file emits; each named one matches")
     note_plain = "written by tools/structors.py: destructors and constructors from the headers; each matches"
+    done = matched_elsewhere()
+    earlier = {}                        # module -> {earlier file: [(where, symbol)]}
     for module in sorted(by_module):
         out = config.program_dir(module) / "generated"
-        for old in out.glob("dtors_*.cpp"):
-            old.unlink()
+        earlier[module] = {} if a.replace else {path: named_in(path) for path in sorted(out.glob("dtors_*.cpp"))}
+    # what each earlier file matches now (from the cache when nothing changed)
+    paths = [(module, path) for module in sorted(by_module) for path in earlier[module]]
+    checked = match.check_parallel([(path, earlier[module][path]) for module, path in paths])   # read, not written
+    good = {path: {w for (w, _), r in zip(earlier[module][path], results) if r[0] == "match"}
+            for (module, path), (results, _) in zip(paths, checked)}
+    kept = {module: {} for module in by_module}             # earlier file kept -> what it matches
+    while True:
+        staged = stage_files(by_module, keeps, hosted, kept, work, note_inline, note_plain)
+        more = False
+        for module in sorted(by_module):
+            new = {w for _, entries in staged[module] for w, _ in entry_items(entries)}
+            for path in earlier[module]:
+                if path in kept[module] or good[path] <= new | done:
+                    continue
+                kept[module][path] = good[path]
+                more = True
+        if not more:
+            break
+    changes = []
+    for module in sorted(by_module):
+        out = config.program_dir(module) / "generated"
         out.mkdir(parents=True, exist_ok=True)
-        for i, entry in enumerate(hosted.get(module, [])):
-            files.append((module, out, f"dtors_inline_{i:03}", [entry], note_inline))
-        for i in range(0, len(keeps[module]), CHUNK):
-            files.append((module, out, f"dtors_{i // CHUNK:03}", keeps[module][i:i + CHUNK], note_plain))
+        keep_files = kept[module]
+        new_files = staged[module]
+        new = {w: name for name, entries in new_files for w, _ in entry_items(entries)}
+        kept_where = {w: path for path, good in keep_files.items() for w in good}
+        before = {w: path for path, items in earlier[module].items() for w, _ in items}
+        for path in earlier[module]:
+            if path not in keep_files:
+                path.unlink()
+        taken = {path.stem for path in keep_files}
+        for name, entries in new_files:
+            final = name
+            n = 1
+            while final in taken:       # a kept file's name: the next free one
+                final, n = f"{name}_{n}", n + 1
+            taken.add(final)
+            (out / f"{final}.cpp").write_text(source(entries, note_of(entries, note_inline, note_plain)),
+                                              encoding="utf-8", newline="\n")
+            for w, _ in entry_items(entries):
+                changes.append(("again" if w in before else "new", w, f"{final}.cpp"))
+        for w, path in sorted(kept_where.items()):
+            changes.append(("duplicate" if w in done else "kept", w, path.name))
+        for path in sorted(keep_files):     # a kept file's lines that no longer match
+            changes += [("stale", w, path.name) for w, _ in earlier[module][path] if w not in keep_files[path]]
+        for w, path in sorted(before.items()):
+            if w in new or w in kept_where or path in keep_files:
+                continue
+            changes.append(("moved" if w in done else "removed", w, path.name))
+        count = sum(len(entry_items(e)) for _, e in new_files)
+        won += count
+        print(f"{module}: {count} of {sum(len(i) for _, i, *_ in by_module[module])}"
+              + (f"; {len(kept_where)} kept in {len(keep_files)} earlier files" if keep_files else ""), flush=True)
+        lost = {w for e in keeps[module] for w, _ in e[1]} - set(new) - set(kept_where)
+        skipped += [(w, "matches alone, not beside the other classes of its file") for w in sorted(lost)]
+    with open(config.BUILD / "structors_skipped.txt", "w", encoding="utf-8", newline="\n") as f:
+        f.writelines(f"{where} {why}\n" for where, why in skipped)
+    with open(config.BUILD / "structors_changes.txt", "w", encoding="utf-8", newline="\n") as f:
+        f.writelines(f"{kind} {where} {name}\n" for kind, where, name in changes)
+    count = {k: sum(1 for c in changes if c[0] == k)
+             for k in ("new", "again", "kept", "moved", "removed", "duplicate", "stale")}
+    print(f"{won} destructors and constructors in src/<program>/generated/dtors_*.cpp "
+          f"({count['new']} new, {count['again']} again); {count['kept']} kept in earlier files; "
+          f"{count['moved']} moved to another source; {count['removed']} removed; {count['duplicate']} duplicates; "
+          f"{count['stale']} stale; "
+          f"{len(skipped)} left (build/{config.VERSION}/structors_skipped.txt, structors_changes.txt)")
+    if count["removed"] or count["duplicate"] or count["stale"]:
+        print("removed, duplicate or stale functions: see structors_changes.txt")
 
-    def named(entries):
-        return [it for e in entries for it in e[1]] + [c for e in entries for _, cs in (e[4] if len(e) > 4 else [])
-                                                      for c in cs]
-    checked = match.check_parallel([(out / f"{name}.cpp", named(entries), source(entries, note))
+
+def named_in(path):
+    """[(where, symbol)] of the //! lines of a file."""
+    return re.findall(r"^//! (\S+) (\S+)", path.read_text(encoding="utf-8"), re.M)
+
+
+def entry_items(entries):
+    """[(where, symbol)] named by these entries: their functions and their bases' copies."""
+    return [it for e in entries for it in e[1]] + [c for e in entries for _, cs in (e[4] if len(e) > 4 else [])
+                                                   for c in cs]
+
+
+def note_of(entries, note_inline, note_plain):
+    return note_inline if any(len(e) > 4 and e[4] for e in entries) else note_plain
+
+
+def without(entries, gone):
+    """entries without the functions in gone (an entry left with nothing is dropped)."""
+    out = []
+    for e in entries:
+        items = [it for it in e[1] if it[0] not in gone]
+        extra = [(b, [c for c in cs if c[0] not in gone]) for b, cs in (e[4] if len(e) > 4 else [])]
+        extra = [(b, cs) for b, cs in extra if cs]
+        if items or extra:
+            out.append((e[0], items, e[2], e[3]) + ((extra,) if len(e) > 4 else ()))
+    return out
+
+
+def stage_files(by_module, keeps, hosted, kept, work, note_inline, note_plain):
+    """{module: [(name, entries)]} written and checked in build/<version>/structors/out/<program>/,
+    without the functions the earlier files kept match."""
+    files = []                          # (module, out folder, name, entries, note)
+    for module in sorted(by_module):
+        gone = {w for matched in kept[module].values() for w in matched}
+        out = work / "out" / module.replace(".", "_")
+        out.mkdir(parents=True, exist_ok=True)
+        for old in out.glob("*.cpp"):
+            old.unlink()
+        for i, entry in enumerate(without(hosted.get(module, []), gone)):
+            files.append((module, out, f"dtors_inline_{i:03}", [entry], note_inline))
+        plain = without(keeps[module], gone)
+        for i in range(0, len(plain), CHUNK):
+            files.append((module, out, f"dtors_{i // CHUNK:03}", plain[i:i + CHUNK], note_plain))
+    checked = match.check_parallel([(out / f"{name}.cpp", entry_items(entries), source(entries, note))
                                     for _, out, name, entries, note in files])
-    written = {}
+    staged = {module: [] for module in by_module}
     for (module, out, name, entries, note), (results, _) in zip(files, checked):
         if all(r[0] == "match" for r in results):
             (out / f"{name}.cpp").write_text(source(entries, note), encoding="utf-8", newline="\n")
-            kept = entries
+            staged[module].append((name, entries))
         else:
             path = out / f"{name}.cpp"
             if path.exists():
                 path.unlink()
-            _, kept = write_checked(out, name + "_part", entries, note)
-        written.setdefault(module, []).extend(kept)
-    for module in sorted(by_module):
-        kept = written.get(module, [])
-        lost = {w for e in keeps[module] for w, _ in e[1]} - {w for e in kept for w, _ in e[1]}
-        skipped += [(w, "matches alone, not beside the other classes of its file") for w in sorted(lost)]
-        count = sum(len(e[1]) + sum(len(c) for _, c in (e[4] if len(e) > 4 else [])) for e in kept)
-        won += count
-        print(f"{module}: {count} of {sum(len(i) for _, i, *_ in by_module[module])}", flush=True)
-    with open(config.BUILD / "structors_skipped.txt", "w", encoding="utf-8", newline="\n") as f:
-        f.writelines(f"{where} {why}\n" for where, why in skipped)
-    print(f"{won} destructors and constructors in src/<program>/generated/dtors_*.cpp; {len(skipped)} left "
-          f"(build/{config.VERSION}/structors_skipped.txt)")
+            n, kept_entries = write_checked(out, name + "_part", entries, note)
+            # write_checked's files, by name, with their entries
+            for i, path in enumerate(sorted(out.glob(f"{name}_part_*.cpp"))):
+                listed = {w for w, _ in named_in(path)}
+                staged[module].append((path.stem, [e for e in kept_entries
+                                                   if {w for w, _ in entry_items([e])} & listed]))
+    return staged
 
 
 if __name__ == "__main__":
