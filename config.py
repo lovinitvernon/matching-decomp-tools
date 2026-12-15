@@ -67,6 +67,9 @@ if (ROOT / "project.local.toml").exists():
         PROJECT.setdefault(_section, {}).update(_keys)
 MAIN = PROJECT["project"]["main"]
 OWN = tuple(PROJECT["project"].get("own", ["game"]))     # the libraries to decompile
+# the libraries whose classes tools/structors.py writes constructors and destructors for.
+# a class's library is what it is; whether its structors are generated is this. default: OWN
+STRUCTOR_LIBRARIES = tuple(PROJECT.get("structors", {}).get("libraries", list(OWN)))
 VERSION = os.environ.get("MATCH_VERSION", MAIN)
 # each version's own number (the one the game's data carries): GAME_VERSION in a source
 GAME_VERSIONS = dict(PROJECT.get("versions", {MAIN: 0}))
@@ -87,6 +90,12 @@ def own(library):
     """whether a function of this library (functions.csv's column; '?' when inferred, '' when
     unknown) is one to decompile."""
     return library.rstrip("?") in OWN + ("", "unknown")
+
+
+def structors_for(library):
+    """whether tools/structors.py writes the constructors and destructors of a class of this
+    library ([structors] libraries; by default the ones to decompile)."""
+    return library.rstrip("?") in STRUCTOR_LIBRARIES + ("", "unknown")
 
 
 # compilers: decomp.me's set (toolchain/armcc/<version>/<build>/bin/armcc.exe), and nothing
