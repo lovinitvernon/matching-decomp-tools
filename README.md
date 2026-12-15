@@ -70,6 +70,10 @@ Writing functions without a person:
 
 3DS: `cro.py` (CRO modules: segments, relocations, imports, exports).
 
+C++ names: `itanium.py` (a class's mangled type name for a plain or a template class; the
+names of its constructors, destructors and vtable; a demangler for class names, checked
+against armcc's own symbols in `test_itanium.py`).
+
 `local/`: helpers that need more than the project (`ghidra_server.py`, `ida.py`, `idastarts.py`; both
 decompilers take `typecontext.py`'s context: `ida.py c --types DIR`, the server's `typed` command,
 applied and never saved; `packets.py --decompiler` uses IDA's Hex-Rays when its databases are

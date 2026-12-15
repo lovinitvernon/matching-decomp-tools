@@ -40,6 +40,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import config
+import itanium
 import functable
 import honest
 
@@ -204,12 +205,10 @@ _vtables = None
 
 
 def mangle_class(name):
-    """the Itanium mangling of a plain class name (A::B::C -> N1A1B1CE), None for a template."""
-    parts = name.split("::")
-    if not all(re.fullmatch(r"[A-Za-z_]\w*", p) for p in parts):
-        return None
-    body = "".join(f"{len(p)}{p}" for p in parts)
-    return body if len(parts) == 1 else f"N{body}E"
+    """the Itanium mangling of a class's name as the tables give it: a plain one (A::B::C ->
+    N1A1B1CE) or a template's, which the tables keep mangled as the game's RTTI has it
+    (itanium.class_key); None for a name that is neither."""
+    return itanium.class_key(name)
 
 
 def vtable_address(mangled, module):
@@ -238,19 +237,10 @@ def destructor_address(name, module):
     bases), slot 1 the deleting one (D0). only when the table names that slot's function a
     destructor of the class (functions.csv's method `~<class>`)."""
     global _dtor_slots
-    m = re.fullmatch(r"_ZN((?:\d+[A-Za-z_]\w*?)+)D([012])Ev", name)
-    if not m:
+    found = itanium.structor(name)
+    if not found or found[1] != "D" or found[2] not in "012" or found[3] != "v":
         return None
-    parts, pos, body = [], 0, m.group(1)
-    while pos < len(body):
-        n = re.match(r"\d+", body[pos:])
-        length = int(n.group(0))
-        pos += len(n.group(0))
-        parts.append(body[pos:pos + length])
-        pos += length
-    if pos != len(body):
-        return None
-    cls = "::".join(parts)
+    key, variant = found[0], found[2]
     if _dtor_slots is None:
         _dtor_slots = {}
         import csv
@@ -268,8 +258,10 @@ def destructor_address(name, module):
                 at = int(addr, 16)
                 if not methods.get((target_module, at), "").startswith("~"):
                     continue
-                _dtor_slots.setdefault((r["module"], r["class"], int(r["slot"])), set()).add(at)
-    found = _dtor_slots.get((module, cls, 1 if m.group(2) == "0" else 0), set())
+                cls = mangle_class(r["class"])
+                if cls:
+                    _dtor_slots.setdefault((r["module"], cls, int(r["slot"])), set()).add(at)
+    found = _dtor_slots.get((module, key, 1 if variant == "0" else 0), set())
     return next(iter(found)) if len(found) == 1 else None
 
 
@@ -591,7 +583,7 @@ def judge_stamp():
         import hashlib
         h = hashlib.sha1()
         tools = Path(__file__).resolve().parent
-        for f in (tools / "match.py", tools / "honest.py", tools / "config.py",
+        for f in (tools / "match.py", tools / "honest.py", tools / "config.py", tools / "itanium.py",
                   config.CONFIG / "flagsets.txt", config.CONFIG / "honest_allow.txt", config.CONFIG / "symbols.txt",
                   config.CONFIG / "vtables.csv", config.ROOT / "config" / config.VERSION / "map.csv"):
             h.update(f.read_bytes() if f.exists() else b"-")
