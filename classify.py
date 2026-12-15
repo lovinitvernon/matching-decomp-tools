@@ -32,6 +32,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import config
+import itanium
 
 FIELDS = ["module", "start", "end", "body", "mode", "kind", "name", "class", "slot", "method", "library"]
 LIBRARY = config.LIBRARIES           # project.toml's [libraries]: first namespace -> library
@@ -489,7 +490,8 @@ def main():
         if r["name"] == "nnroControlObject_":
             r["library"] = "sdk"
             continue
-        lib = library_of(r["name"]) or library_of(r["class"] + "::x" if r["class"] else "")
+        # a template class is kept mangled (rtti.py): its library is its demangled name's
+        lib = library_of(r["name"]) or library_of(itanium.readable(r["class"]) + "::x" if r["class"] else "")
         if not lib and r["module"] != "code.bin":
             lib = "game?"
         r["library"] = lib
