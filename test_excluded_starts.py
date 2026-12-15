@@ -147,5 +147,78 @@ class Build(unittest.TestCase):
                                 ("001000C4", "00100100", "8")])
 
 
+class Update(unittest.TestCase):
+    """--update: the table kept, the starts applied, Ghidra's bodies for what changed."""
+    HEADER = "module,start,end,body,mode,kind,name,class,slot,method,library\n"
+    TABLE = (HEADER +
+             "code.bin,00100000,00100040,64,arm,-,,A,,,game\n"
+             "code.bin,00100040,00100060,28,arm,-,,B,vf2,f,game\n"
+             "code.bin,00100060,00100080,32,arm,-,,,,,game\n"
+             "code.bin,00100080,001000A0,32,arm,-,,,,,game\n"
+             "DllX,00000180,000001A0,32,arm,-,,,,,game\n")
+    GHIDRA = ("00100000 00100020 32 arm - FUN_00100000\n"
+              "00100020 0010003C 28 thumb - FUN_00100020\n"
+              "00100040 0010005C 28 arm - \n"
+              "00100060 00100078 24 arm - FUN_00100060\n")
+
+    def run_update(self, discovered="", excluded="", ghidra=None, matched=""):
+        with tempfile.TemporaryDirectory() as d:
+            cfg = Path(d)
+            (cfg / "functions.csv").write_text(self.TABLE, encoding="utf-8")
+            (cfg / "discovered_starts.txt").write_text(discovered, encoding="utf-8")
+            (cfg / "excluded_starts.txt").write_text(excluded, encoding="utf-8")
+            if matched:
+                (cfg / "matched.csv").write_text("where,name\n" + matched, encoding="utf-8")
+            answers = {("table", "code.bin"): self.GHIDRA if ghidra is None else ghidra}
+            with mock.patch.object(config, "CONFIG", cfg), \
+                    mock.patch.object(functable, "PATH", cfg / "functions.csv"), \
+                    mock.patch.object(functable, "query", lambda args: answers[tuple(args)]), \
+                    mock.patch.object(functable, "code_range", lambda module: (0x100000, 0x1000A0)):
+                functable.update()
+            with open(cfg / "functions.csv", encoding="utf-8", newline="") as f:
+                return [(r["module"], r["start"], r["end"], r["body"], r["mode"], r["class"]) for r in csv.DictReader(f)]
+
+    def test_added_and_excluded_with_ghidras_bodies(self):
+        rows = self.run_update("code.bin 00100020 thumb  # vtable\n",
+                               "code.bin 00100080  # data: the pool of 00100060, read at 00100064\n")
+        self.assertEqual(rows, [
+            ("code.bin", "00100000", "00100020", "32", "arm", "A"),      # the host: Ghidra's body, its class kept
+            ("code.bin", "00100020", "00100040", "28", "thumb", ""),     # added, as Ghidra analysed it
+            ("code.bin", "00100040", "00100060", "28", "arm", "B"),      # untouched
+            ("code.bin", "00100060", "001000A0", "24", "arm", ""),       # ends at the next start now
+            ("DllX", "00000180", "000001A0", "32", "arm", "")])          # another module: as it was
+
+    def test_nothing_listed_changes_nothing(self):
+        rows = self.run_update()
+        self.assertEqual(len(rows), 5)
+        self.assertEqual(rows[0], ("code.bin", "00100000", "00100040", "64", "arm", "A"))
+
+    def test_start_ghidra_has_not_analysed_stops(self):
+        with self.assertRaises(SystemExit):
+            self.run_update("code.bin 00100030  # vtable\n")
+
+    def test_mode_other_than_listed_stops(self):
+        with self.assertRaises(SystemExit):
+            self.run_update("code.bin 00100020  # vtable\n")      # listed arm, Ghidra thumb
+
+    def test_body_past_the_next_start_stops(self):
+        ghidra = self.GHIDRA.replace("00100020 0010003C 28 thumb", "00100020 00100048 40 thumb")
+        with self.assertRaises(SystemExit):
+            self.run_update("code.bin 00100020 thumb  # vtable\n", ghidra=ghidra)
+
+    def test_body_zero_stops(self):
+        ghidra = self.GHIDRA.replace("00100020 0010003C 28 thumb", "00100020 00100020 0 thumb")
+        with self.assertRaises(SystemExit):
+            self.run_update("code.bin 00100020 thumb  # vtable\n", ghidra=ghidra)
+
+    def test_matched_start_is_not_excluded(self):
+        with self.assertRaises(SystemExit):
+            self.run_update("", "code.bin 00100080  # data: the pool of 00100060\n", matched="00100080,f\n")
+
+    def test_unknown_module_stops(self):
+        with self.assertRaises(SystemExit):
+            self.run_update("DllY 00000200  # vtable\n")
+
+
 if __name__ == "__main__":
     unittest.main()

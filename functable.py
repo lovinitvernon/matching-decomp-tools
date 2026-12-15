@@ -1,6 +1,8 @@
 """the function table, from the Ghidra project.
 
   python -I tools/functable.py            writes config/<version>/functions.csv
+  python -I tools/functable.py --update   the file there with the starts below added and
+                                          left out, each changed function as Ghidra analysed it
   python -I tools/functable.py --census   only prints the numbers of the file there
 
 needs the Ghidra server (tools/local/ghidra_server.py serve, run with the
@@ -32,6 +34,15 @@ that code or data). an exclusion without its evidence, one of a start that is al
 listed above, named (an export or a name of ours) or matched (matched.csv), and an
 `inside` whose function is not the start before it once excluded, stop the build.
 an exclusion of an address that is not a start is reported, and changes nothing.
+
+--update is for a table that did not come from Ghidra (or that Ghidra's own analysis would
+change in more than these starts): every row is kept as it is, with its class, slot, method
+and library, except that the listed starts are added and the excluded ones left out. a
+function that is added, or whose end moves, takes its body (and an added one its mode and
+kind) from Ghidra, which must have analysed it first (local/ghidra_server.py's `starts`
+and `unstarts` with these files): a start Ghidra has no function at, in another mode, with
+no body, or with a body past the next start, stops it. the added rows' class, slot, method
+and library are empty: run tools/rtti.py and tools/classify.py (or refresh.py --derive).
 """
 import csv
 import json
@@ -191,6 +202,73 @@ def build():
     print("class, slot, method and library are empty: run tools/rtti.py, then tools/classify.py")
 
 
+def update():
+    """functions.csv with the starts of the three files applied, Ghidra's bodies for what changes."""
+    extra, excluded, matched = extra_starts(), excluded_starts(), matched_starts()
+    with open(PATH, encoding="utf-8", newline="") as f:
+        reader = csv.DictReader(f)
+        fields, rows = reader.fieldnames, list(reader)
+    by_module = {}
+    for r in rows:
+        by_module.setdefault(r["module"], {})[int(r["start"], 16)] = r
+    unknown = sorted((set(extra) | set(excluded)) - set(by_module))
+    if unknown:
+        raise SystemExit(f"not a module of {PATH.name}: {', '.join(unknown)}")
+    out, report = [], []
+    for module, old in by_module.items():
+        if module not in extra and module not in excluded:
+            out.extend(old[s] for s in sorted(old))
+            continue
+        funcs = {s: [s + int(r["body"] or 0), int(r["body"] or 0), r["mode"], r["kind"], r["name"]] for s, r in old.items()}
+        listed = dict(extra.get(module, []))
+        new, notes = merge(module, funcs, extra.get(module, []), excluded.get(module, {}), matched)
+        report.extend(notes)
+        program = module if module == "code.bin" else module + ".cro"
+        ghidra = {}
+        for line in query(["table", program]).splitlines():
+            parts = line.split(" ", 5)
+            if len(parts) >= 5 and re.fullmatch(r"[0-9A-F]+", parts[0]):
+                ghidra[int(parts[0], 16)] = (int(parts[1], 16), int(parts[2]), parts[3], parts[4],
+                                             parts[5].strip() if len(parts) > 5 else "")
+        starts = sorted(new)
+        table_end = max(int(r["end"], 16) for r in old.values())   # the last function's end, whichever it is now
+        added = rebodied = 0
+        for i, start in enumerate(starts):
+            end = starts[i + 1] if i + 1 < len(starts) else max(table_end, start + 1)
+            if start in old and int(old[start]["end"], 16) == end:
+                out.append(old[start])
+                continue
+            where = f"{module} {start:08X}"
+            if start not in ghidra:
+                raise SystemExit(f"{where}: Ghidra has no function there: run local/ghidra_server.py "
+                                 f"starts/unstarts with these files first")
+            body_end, body, mode, kind, name = ghidra[start]
+            if start in listed and start not in old and mode != listed[start]:
+                raise SystemExit(f"{where}: listed {listed[start]}, Ghidra has it {mode}")
+            if body <= 0:
+                raise SystemExit(f"{where}: Ghidra's function has no body")
+            if body_end > end:
+                raise SystemExit(f"{where}: Ghidra's body runs to {body_end:08X}, past the next start {end:08X}")
+            if start in old:
+                row = dict(old[start], end=f"{end:08X}", body=str(body))
+                if mode != row["mode"]:
+                    report.append(f"{where}: Ghidra has it {mode}, the table {row['mode']} (kept)")
+                rebodied += 1
+            else:
+                row = {k: "" for k in fields}
+                row.update(module=module, start=f"{start:08X}", end=f"{end:08X}", body=str(body), mode=mode,
+                           kind=kind, name="" if UNNAMED.match(name) else name)
+                added += 1
+            out.append(row)
+        report.append(f"{module}: {added} added, {len(old) + added - len(new)} left out, {rebodied} with a new end")
+    with open(PATH, "w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=fields, lineterminator="\n")
+        w.writeheader()
+        w.writerows(out)
+    for line in report:
+        print(line)
+
+
 _table = None
 _library = None
 
@@ -257,7 +335,9 @@ def census():
 
 
 if __name__ == "__main__":
-    config.options(__doc__, "--census")
-    if "--census" not in sys.argv:
+    config.options(__doc__, "--census", "--update")
+    if "--update" in sys.argv:
+        update()
+    elif "--census" not in sys.argv:
         build()
     census()
