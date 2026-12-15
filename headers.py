@@ -197,6 +197,32 @@ def check_headers(out_root, paths, emitted, classes, extra=()):
     return bad, clash, errors
 
 
+def order_bases_first(top_level, parents, header_of=None):
+    """Order top-level classes so every base class's header is generated before any class
+    that derives from it (primary or secondary). Ties and cycles break alphabetically."""
+    order, state = [], {}
+    header_of = header_of or {}
+
+    def visit(c):
+        st = state.get(c, 0)
+        if st:
+            return
+        state[c] = 1
+        deps = set()
+        for b, _ in parents.get(c, []):
+            h = header_of.get(b, b)
+            if h in top_level and h != c:
+                deps.add(h)
+        for d in sorted(deps):
+            visit(d)
+        state[c] = 2
+        order.append(c)
+
+    for c in sorted(top_level):
+        visit(c)
+    return order
+
+
 def main():
     config.options(__doc__, "--check")
     m = classify.load(interfaces=True)
@@ -301,7 +327,10 @@ def main():
         if top is None or (not any_header and not hand_written(top)):
             return declared_slots[key]
         parts = top.split("::")
-        text = (config.ROOT / "include" / Path(*parts[:-1], parts[-1] + ".h")).read_text(encoding="utf-8", errors="replace")
+        header_path = config.ROOT / "include" / Path(*parts[:-1], parts[-1] + ".h")
+        if not header_path.exists():
+            return declared_slots[key]
+        text = header_path.read_text(encoding="utf-8", errors="replace")
         body = class_body(text, parts[-1])
         for inner in c.split("::")[len(parts):]:
             body = class_body(body, inner) if body else None
@@ -1214,7 +1243,7 @@ def main():
             body.append("};")
             return [indent + line if line else line for line in body], includes, ahead
 
-        for cls in sorted(top_level):
+        for cls in order_bases_first(top_level, m.parents, header_of):
             parts = cls.split("::")
             path = out_root / paths[cls]
             if path.exists() and path not in before:
@@ -1252,6 +1281,8 @@ def main():
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text("\n".join(text), encoding="utf-8", newline="\n")
                 changed += 1
+                for k in [k for k in declared_slots if k[1] and header_of.get(k[0]) == cls]:
+                    declared_slots.pop(k, None)
         enum_paths = []
         for e, (outer, middle, own) in sorted(enum_home.items()):
             if outer is not None:
@@ -1278,6 +1309,8 @@ def main():
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text("\n".join(text), encoding="utf-8", newline="\n")
                 changed += 1
+                for k in [k for k in declared_slots if k[1] and header_of.get(k[0]) == cls]:
+                    declared_slots.pop(k, None)
         for old in set(before) - produced:
             old.unlink()
         bad, clash, errors = check_headers(out_root, paths, emitted, usable, enum_paths)
