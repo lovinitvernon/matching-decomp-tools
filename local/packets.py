@@ -378,6 +378,29 @@ INSTRUCTION = re.compile(r"^\s*[0-9A-Fa-f]{8}\s+[0-9A-Fa-f]{4,8}\s+\w", re.M)
 FENCED_C = re.compile(r"^```(?:c|asm|arm)\s*$", re.M)
 
 
+# what a sanitized packet asks of an agent that works without the game (a browser chat, a
+# remote session): the rules, the answer's form, and how it is checked where the game is
+CONTRACT = [
+    "You have no access to the game or its compiler; nothing of its code is in this packet. "
+    "Your answer is a candidate: it is checked later, where the game is, and only the "
+    "compiler's MATCH counts.",
+    "",
+    "Rules (the project's AGENTS.md): C++ as the game's programmers wrote it, for armcc 4.1; "
+    "`this` in r0; classes with their virtual functions declared, never a vtable stored by hand; "
+    "no inline assembly, `volatile`, `goto`, weak symbols, `#pragma`, unused locals or no-op "
+    "operations; a name, type or member you guess is marked `// a guess`.",
+    "",
+    "Answer: one fenced ```cpp block per source file. Its first line is `// file: <path under "
+    "src/>`; above each function its `//!` line exactly as given here. Declare what it needs "
+    "(classes, members) in the block or name the header it includes. Say in one line what each "
+    "guess is based on.",
+    "",
+    "Earlier attempts listed under a function did not match: do not repeat them; start from the "
+    "closest one when it is given.",
+    "",
+]
+
+
 def sanitized_problems(text):
     """why a packet is not free of the game's code: lines that look like disassembly, or a
     fenced C / assembly block (a decompiler's output). [] when it is clean."""
@@ -495,6 +518,8 @@ def main():
     lines = []
     for n, funcs in enumerate(agents, 1):
         text = [f"# Batch {a.name}, agent {n}: {len(funcs)} functions", ""]
+        if a.sanitized:
+            text += CONTRACT
         for r in funcs:
             w, start = where(r), int(r["start"], 16)
             size = int(r["end"], 16) - start
