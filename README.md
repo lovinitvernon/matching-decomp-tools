@@ -67,6 +67,7 @@ Writing functions without a person:
 | `structors.py` | the virtual destructors and the default constructors from the class's header: `X::~X() {}` / `X::X() {}`, or the body it reads besides what builds or destroys the bases and members (calls on `this`, a member or a global; `delete` of a pointer member; constants stored to members; `if (this->m)` around them); never code that may be an inlined base's; a match also proves the class's bases and members |
 | `imports.py` | a call through a module's import stub written as a call to the real function |
 | `twins.py`, `copies.py` | a matched source tried at functions with the same code (other constants, other modules) |
+| `attempts.py` | every candidate the judge compiled, kept per function (tool, strategy, result, words that differ, the source by its hash) in `[paths] knowledge`: `show`, `best`, `stats`, `open`; `local/packets.py` adds a function's earlier attempts |
 | `units.py` | a file per translation unit, from the static initializers |
 
 3DS: `cro.py` (CRO modules: segments, relocations, imports, exports).
