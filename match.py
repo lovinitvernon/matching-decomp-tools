@@ -40,6 +40,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import config
+import attempts
 import itanium
 import functable
 import honest
@@ -538,6 +539,7 @@ def check(source, where, sym=None, cc=None, flags=None, quiet=False, keep=None, 
         out = Path(keep) if keep else Path(tmp) / "unit.o"
         ok, log = compile_source(source, cc, flags, out)
         if not ok:
+            attempts.record(source, [(where, sym)], [("error", 0, 0, 0)], cc, flags)
             if not quiet:
                 print(log)
             return "error", 0, 0, 0
@@ -551,6 +553,7 @@ def check(source, where, sym=None, cc=None, flags=None, quiet=False, keep=None, 
     diffs = [f for f in found if f[1] == "diff"]
     opens = [f for f in found if f[1] == "open"]
     status = "differ" if diffs else "match?" if opens else "hack" if last_hacks else "match"
+    attempts.record(source, [(where, sym)], [(status, len(diffs), len(opens), len(code))], cc, flags)
     if not quiet:
         there = "" if config.VERSION == config.MAIN else f" ({config.VERSION}: {addr:08X}, {image.status(main) or 'not in the map'})"
         print(f"{func['name']} at {where}{there}: {len(code)} bytes, {cc}, {flags}")
@@ -721,6 +724,7 @@ def check_many(source, items, cc=None, flags=None, lint=True):
         return results
     results = check_many_compiled(source, items, cc, flags, lint)
     cache_put(key, results, last_hacks)
+    attempts.record(source, items, results, cc, flags)
     return results
 
 
@@ -770,6 +774,8 @@ def check_parallel(jobs, cc=None, flags=None, lint=True, workers=None):
             for n, result in zip(todo, pool.map(_check_job, prepared, chunksize=1)):
                 out[n] = result
     cache_put_many([(job[5], out[n][0], out[n][1]) for n, job in zip(todo, prepared)])
+    for n, job in zip(todo, prepared):
+        attempts.record(job[0], job[1], out[n][0], job[2] or cc_, job[3] or flags_)
     return out
 
 
