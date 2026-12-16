@@ -43,6 +43,31 @@ class FamilyTests(unittest.TestCase):
         self.assertEqual(packets.slot_siblings(row("C", slot="2"), matched), [])
 
 
+class StructorSlotTests(unittest.TestCase):
+    def test_a_slot_whose_matches_are_destructors(self):
+        d1 = ("0x1", "B", "src/b.cpp", "_ZN1BD1Ev")
+        base_d2 = ("0x2", "A", "src/a.cpp", "Unk_main_vtable_005D47C0D2Ev")
+        d0 = ("0x3", "D", "src/d.cpp", "_ZN1DD0Ev")
+        plain = ("0x4", "D", "src/d.cpp", "sub_4")
+        self.assertEqual(packets.structor_slot([d1, base_d2]), "D1")
+        self.assertEqual(packets.structor_slot([d0, plain]), "D0")
+        self.assertIsNone(packets.structor_slot([d1, d0]))
+        self.assertIsNone(packets.structor_slot([plain]))
+
+
+class NoteTests(unittest.TestCase):
+    def test_paths_leave_the_note(self):
+        import attempts
+        root = str(config.ROOT)
+        log = (f'"{root}\\build\\x.cpp", line 6: Warning: w\n'
+               f'"{root}\\build\\x.cpp", line 7: Error: #256 (declared at line 11 of "{root}\\include\\a/B.h")\n')
+        self.assertEqual(attempts.note(log),
+                         '"build/x.cpp", line 7: Error: #256 (declared at line 11 of "include/a/B.h")')
+        self.assertEqual(attempts.note('"C:\\Users\\someone\\p\\a.cpp", line 1: Error: e /home/me/b.h'),
+                         '"a.cpp", line 1: Error: e b.h')
+        self.assertIsNone(attempts.note(""))
+
+
 class TextTests(unittest.TestCase):
     SRC = "\n".join(['#include "a.h"', "", "//! 0x00100000 _ZN1AD1Ev", "//! 0x00100010 _ZN1AD0Ev",
                      "A::~A() {}", "", "//! 0x00100020 f", "void f() {}"])

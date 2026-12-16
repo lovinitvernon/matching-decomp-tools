@@ -22,6 +22,7 @@ MATCH_NO_ATTEMPTS=1 turns the recording off (tests do).
 """
 import hashlib
 import os
+import re
 import sqlite3
 import sys
 import time
@@ -43,7 +44,8 @@ CREATE TABLE IF NOT EXISTS attempt (
     cc TEXT, flags TEXT,
     status TEXT NOT NULL,        -- match, hack, match?, differ, error
     diffs INTEGER, opens INTEGER, size INTEGER,
-    tool TEXT, strategy TEXT
+    tool TEXT, strategy TEXT,
+    note TEXT                    -- a compile error's first line, local paths removed (note())
 );
 CREATE INDEX IF NOT EXISTS attempt_func ON attempt (func, version);
 CREATE INDEX IF NOT EXISTS attempt_text ON attempt (text, func);
@@ -64,7 +66,32 @@ def db():
         _db = sqlite3.connect(str(base / "attempts.sqlite"), timeout=60)
         _db.execute("PRAGMA journal_mode=WAL")
         _db.executescript(SCHEMA)
+        if "note" not in {r[1] for r in _db.execute("PRAGMA table_info(attempt)")}:
+            _db.execute("ALTER TABLE attempt ADD COLUMN note TEXT")     # a store from before notes
     return _db
+
+
+ABSOLUTE = re.compile(r'(?:\b[A-Za-z]:[\\/]|(?<![\w.\\/])/)[^"\s]+')
+
+
+def note(log):
+    """the line of a compiler's log worth keeping: its first error (else its first line), with
+    paths in the project made relative to it and any other absolute path cut to its file name,
+    so it can be shown to an agent without the game or posted."""
+    if not log:
+        return None
+    lines = [l for l in str(log).splitlines() if l.strip()]
+    if not lines:
+        return None
+    line = next((l for l in lines if "Error" in l), lines[0]).strip()
+
+    def shorter(m):
+        path = m.group(0)
+        try:
+            return Path(path).resolve().relative_to(config.ROOT.resolve()).as_posix()
+        except (ValueError, OSError):
+            return path.replace("\\", "/").rsplit("/", 1)[-1]
+    return ABSOLUTE.sub(shorter, line)[:300]
 
 
 def enabled():
@@ -93,10 +120,10 @@ def keep_text(text, suffix):
     return h
 
 
-def record(source, items, results, cc, flags, text=None):
+def record(source, items, results, cc, flags, text=None, notes=None):
     """keep what the judge said of source at each (where, symbol): results as match.py's
-    check_many gives them, [(status, diffs, opens, size)]. never raises: learning must not
-    stop a check."""
+    check_many gives them, [(status, diffs, opens, size)]; notes: a compiler log (or its line),
+    kept for the items that did not compile. never raises: learning must not stop a check."""
     if not enabled():
         return
     try:
@@ -109,14 +136,15 @@ def record(source, items, results, cc, flags, text=None):
         except ValueError:
             rel = str(source)
         now, tool, strategy = time.time(), tool_name(), os.environ.get("MATCH_STRATEGY") or None
-        rows = []
+        rows, why = [], note(notes)
         for (where, sym), res in zip(items, results):
             status, diffs, opens, size = (list(res) + [0, 0, 0])[:4]
             rows.append((now, config.VERSION, where, key(where), sym, h, rel, cc, flags,
-                         status, diffs, opens, size, tool, strategy))
+                         status, diffs, opens, size, tool, strategy, why if status == "error" else None))
         d = db()
         d.executemany("INSERT INTO attempt (at, version, where_, func, symbol, text, path, cc, flags, "
-                      "status, diffs, opens, size, tool, strategy) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+                      "status, diffs, opens, size, tool, strategy, note) "
+                      "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
         d.commit()
     except Exception as e:                      # noqa: BLE001 (a full disk, a locked file)
         print(f"attempts: not recorded ({e})", file=sys.stderr)

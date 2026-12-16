@@ -539,7 +539,7 @@ def check(source, where, sym=None, cc=None, flags=None, quiet=False, keep=None, 
         out = Path(keep) if keep else Path(tmp) / "unit.o"
         ok, log = compile_source(source, cc, flags, out)
         if not ok:
-            attempts.record(source, [(where, sym)], [("error", 0, 0, 0)], cc, flags)
+            attempts.record(source, [(where, sym)], [("error", 0, 0, 0)], cc, flags, notes=log)
             if not quiet:
                 print(log)
             return "error", 0, 0, 0
@@ -724,7 +724,7 @@ def check_many(source, items, cc=None, flags=None, lint=True):
         return results
     results = check_many_compiled(source, items, cc, flags, lint)
     cache_put(key, results, last_hacks)
-    attempts.record(source, items, results, cc, flags)
+    attempts.record(source, items, results, cc, flags, notes=last_hacks[0] if last_hacks else None)
     return results
 
 
@@ -775,7 +775,8 @@ def check_parallel(jobs, cc=None, flags=None, lint=True, workers=None):
                 out[n] = result
     cache_put_many([(job[5], out[n][0], out[n][1]) for n, job in zip(todo, prepared)])
     for n, job in zip(todo, prepared):
-        attempts.record(job[0], job[1], out[n][0], job[2] or cc_, job[3] or flags_)
+        attempts.record(job[0], job[1], out[n][0], job[2] or cc_, job[3] or flags_,
+                        notes=out[n][1][0] if out[n][1] else None)
     return out
 
 
@@ -787,7 +788,7 @@ def check_many_compiled(source, items, cc, flags, lint=True):
         out = Path(tmp) / "unit.o"
         ok, log = compile_source(source, cc, flags, out)
         if not ok:
-            last_hacks = [log.splitlines()[0][:200] if log else "compile error"]
+            last_hacks = [attempts.note(log) or "compile error"]
             return [("error", 0, 0, 0)] * len(items)
         if lint:
             last_hacks = honest.reasons(source, log, cc, flags)

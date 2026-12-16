@@ -406,6 +406,9 @@ CONTRACT = [
     "(classes, members) in the block or name the header it includes. Say in one line what each "
     "guess is based on.",
     "",
+    "When a class's header is shown, `#include` it and do not declare its classes again (that "
+    "does not compile); declare only what it lacks, such as a function it calls.",
+    "",
     "Earlier attempts listed under a function did not match: do not repeat them; start from the "
     "closest one when it is given.",
     "",
@@ -504,6 +507,19 @@ def slot_siblings(r, matched_rows, limit=2):
     return found[:limit]
 
 
+STRUCTOR = {"D1": "complete-object destructor", "D0": "deleting destructor", "D2": "base-object destructor"}
+
+
+def structor_slot(siblings):
+    """D1, D0 or D2 when the family's matched functions in a slot are that destructor."""
+    kinds = set()
+    for _, _, _, sym in siblings:
+        m = re.search(r"(D[012])Ev$", sym or "")
+        if m:
+            kinds.add("D1" if m.group(1) == "D2" else m.group(1))   # a base's D2: the same destructor
+    return kinds.pop() if len(kinds) == 1 else None
+
+
 def tier(r, siblings):
     """(2 or 3, why) for one open function."""
     if siblings:
@@ -531,6 +547,8 @@ def overview(classes, rows, matched_keys):
         out.append(f"| {s} | {m} | {len(sizes)} | {', '.join(map(str, sorted(sizes)[:12]))}{' ...' if len(sizes) > 12 else ''} |")
     return out + [""]
 
+
+HEADER_LINES = 80
 
 RESEARCH = [
     "Besides sources: what you can tell of the classes (a member's meaning, a slot's name and "
@@ -589,7 +607,8 @@ def earlier_attempts(w, shown=5):
     for r, n in list(seen.values())[:shown]:
         out.append(f"- {r['status']}, {r['diffs'] or 0} words differ: {r['tool']}"
                    + (f", {r['strategy']}" if r["strategy"] else "") + f" ({shown_path(r['path'])})"
-                   + (f", {n} times" if n > 1 else ""))
+                   + (f", {n} times" if n > 1 else "")
+                   + (f"; the compiler said: `{r['note']}`" if r["status"] == "error" and r.get("note") else ""))
     best = attempts.best(w)
     text = attempts.source_of(best) if best else None
     if best and best["status"] != "match" and text:
@@ -725,6 +744,7 @@ def main():
     lines = []
     for n, funcs in enumerate(agents, 1):
         text = [f"# Batch {a.name}, agent {n}: {len(funcs)} functions", ""]
+        headers_shown = set()
         if a.sanitized:
             text += CONTRACT
         if chosen is not None:
@@ -740,6 +760,7 @@ def main():
                 if b["scope"]:
                     known.append(f"- scope (from the order of the names): {b['scope']}" + (", a const member function" if b["const"] else ""))
                 known.append(f"- its mangled name is between `{b['after']}` and `{b['before']}`")
+            header_file = None
             cls = owner(r)
             if cls:
                 parts = cls.split("::")
@@ -747,6 +768,7 @@ def main():
                     header = Path(*parts[:k]).with_suffix(".h")
                     if (config.ROOT / "include" / header).exists():
                         known.append(f"- header: include/{header.as_posix()}")
+                        header_file = header
                         break
             declared = declaration(r)
             if declared:
@@ -767,9 +789,25 @@ def main():
             called = callees(r)
             if called:
                 known.append("- it calls: " + "; ".join(called))
+            kind = structor_slot(sibs[id(r)])
+            if kind and not symbol_hint(r).endswith(f"{kind}Ev"):
+                short = r["class"].split("::")[-1]
+                m = re.match(r"^(_ZN.+?)\d+vf\d+$", symbol_hint(r))
+                mangled = m.group(1) if m else None
+                known.append(f"- in this family slot {r['slot']} is the {STRUCTOR[kind]}: the matched functions "
+                             f"of this slot are `~Class()` ({kind}). Write `{short}::~{short}()`"
+                             + (f"; its symbol is `{mangled}{kind}Ev`, not the one above" if mangled else "")
+                             + ". The header's `vf" + r["slot"] + "` is a name given before this was known.")
             level, why = tiers[id(r)]
             known.append(f"- tier {level}: {why}")
             text += known + [""]
+            if a.sanitized and header_file and header_file not in headers_shown:
+                headers_shown.add(header_file)
+                lines_h = (config.ROOT / "include" / header_file).read_text(encoding="utf-8", errors="replace").splitlines()
+                cut = lines_h[:HEADER_LINES] + ([f"// ... ({len(lines_h) - HEADER_LINES} more lines)"]
+                                                if len(lines_h) > HEADER_LINES else [])
+                text += [f"The header include/{header_file.as_posix()} (shown once in this packet):",
+                         "```cpp", *cut, "```", ""]
             for sw, scls, ssrc, ssym in sibs[id(r)]:
                 body = own_source(ssrc, sw)
                 if body:
