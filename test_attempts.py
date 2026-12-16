@@ -75,6 +75,19 @@ class AttemptsTests(unittest.TestCase):
             attempts.record(self.src, [("0x00100000", "f")], [("differ", 1, 0, 16)], "cc", "-O3")
         self.assertEqual(attempts.history("0x00100000"), [])
 
+    def test_permute_resumes_from_the_closest(self):
+        import sys
+        sys.path.insert(0, str(Path(attempts.__file__).resolve().parent / "local"))
+        import permute
+        far = "//! 0x00100000 f\nvoid f() { int a = 1; }\n"
+        near = "//! 0x00100000 f\nvoid f() { }\n"
+        for text, diffs in ((far, 4), (near, 1)):
+            self.src.write_text(text, encoding="utf-8")
+            attempts.record(self.src, [("0x00100000", "f")], [("differ", diffs, 0, 16)], "cc", "-O3")
+        self.assertEqual(permute.resume_text(far, "0x00100000"), near)
+        self.assertEqual(permute.resume_text(near, "0x00100000"), near)
+        self.assertEqual(permute.resume_text("x", "0x00100010"), "x")     # nothing tried there
+
     def test_never_raises(self):
         attempts.record(self.base / "missing.cpp", [("0x00100000", "f")], [("error", 0, 0, 0)], "cc", "-O3")
         self.assertEqual(attempts.history("0x00100000"), [])

@@ -4,6 +4,8 @@ game's bytes, by tools/match.py's own count of the words that differ. local, nev
     python -I tools/local/permute.py <source> <where> --sym NAME [--tries 300] [--seed 1]
     python -I tools/local/permute.py --list build/us-v1.2/permute.txt [--jobs 8] [--tries 300]
         (lines: <source> <where> <sym>)
+    --resume: start from the closest earlier attempt at the function (tools/attempts.py), when
+        it came closer than the source given, so an interrupted or earlier run goes on from there
 
 the changes are the ones that usually move armcc's registers and order (AGENTS.md, "What
 usually moves the bytes"): two neighbouring statements swapped, a comparison written the
@@ -154,10 +156,26 @@ def score(path, where, sym, target):
     return result[1] + result[2] + abs(result[3] - target) // 4
 
 
-def permute(source, where, sym, tries=300, seed=1):
+def resume_text(text, where):
+    """the closest earlier attempt's text, when it has the function's //! line and differs
+    from text; else text."""
+    import attempts
+    best = attempts.best(where)
+    if best is None or best["status"] == "error":
+        return text
+    earlier = attempts.source_of(best)
+    if earlier and earlier != text and body_span(earlier, where) is not None:
+        return earlier
+    return text
+
+
+def permute(source, where, sym, tries=300, seed=1, resume=False):
     rng = random.Random(seed)
     source = Path(source)
     text = source.read_text(encoding="utf-8")
+    given = text
+    if resume:
+        text = resume_text(text, where)
     span = body_span(text, where)
     if span is None:
         return where, None, "no body under the //! line"
@@ -179,6 +197,15 @@ def permute(source, where, sym, tries=300, seed=1):
         head, body, tail = text[:sig], text[sig:span[1]], text[span[1]:]
         cand.write_text(text, encoding="utf-8")
         best = score(cand, where, sym, target)
+        if text != given and body_span(given, where) is not None:   # resumed: keep the given source if closer
+            cand.write_text(given, encoding="utf-8")
+            own = score(cand, where, sym, target)
+            if own is not None and (best is None or own <= best):
+                text, best = given, own
+                span = body_span(text, where)
+                sig = text.rfind("(", 0, text.rfind(")", 0, span[0]) + 1)
+                sig = sig if sig > 0 and "\n//!" not in text[sig:span[0]] else span[0]
+                head, body, tail = text[:sig], text[sig:span[1]], text[span[1]:]
         if best is None:
             return where, None, "the source does not compile or is a trick"
         start, best_body = best, body
@@ -205,6 +232,13 @@ def run(item):
     return permute(*item)
 
 
+def tag():
+    """attempts.py's tool and strategy for the checks of this run."""
+    import os
+    os.environ.setdefault("MATCH_TOOL", "permute.py")
+    os.environ.setdefault("MATCH_STRATEGY", "permute")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("source", nargs="?")
@@ -214,18 +248,20 @@ def main():
     p.add_argument("--jobs", type=int, default=8)
     p.add_argument("--tries", type=int, default=300)
     p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--resume", action="store_true", help="start from the closest earlier attempt")
     a = p.parse_args()
+    tag()
     if a.list:
         items = []
         for line in Path(a.list).read_text(encoding="utf-8").splitlines():
             parts = line.split()
             if len(parts) >= 3:
-                items.append((parts[0], parts[1], parts[2], a.tries, a.seed))
+                items.append((parts[0], parts[1], parts[2], a.tries, a.seed, a.resume))
         with ProcessPoolExecutor(a.jobs) as pool:
             for where, best, note in pool.map(run, items):
                 print(f"{where} {note}", flush=True)
     else:
-        print(*permute(a.source, a.where, a.sym, a.tries, a.seed)[::2])
+        print(*permute(a.source, a.where, a.sym, a.tries, a.seed, a.resume)[::2])
 
 
 if __name__ == "__main__":
