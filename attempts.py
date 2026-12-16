@@ -170,12 +170,32 @@ def history(where, version=None, limit=None):
 RANK = {"match": 0, "hack": 3, "match?": 1, "differ": 2, "error": 4}
 
 
+def game_size(func):
+    """the game's function's size in bytes (functions.csv), or None."""
+    import functable
+    module, _, addr = func.rpartition(":")
+    entry = functable.table().get(module or "code.bin", {}).get(int(addr, 16))
+    return entry[0] - int(addr, 16) if entry else None
+
+
+def distance(diffs, size, game):
+    """how far an attempt is from the game's function, in words. match.py counts a wrong size
+    as one differing word, however many words are missing or extra: a one-word source against
+    a twenty-word function is "2 words" there. each word of the gap past the first counts here."""
+    if diffs is None:
+        return None
+    if size is None or game is None or size == game:
+        return diffs
+    return diffs + max(0, abs(game - size) // 4 - 1)
+
+
 def best(where, version=None):
-    """the closest attempt: a match, then match?, then the fewest words differing."""
+    """the closest attempt: a match, then match?, then the fewest words differing (distance)."""
     rows = [r for r in history(where, version) if r["status"] != "error"]
     if not rows:
         return None
-    return min(rows, key=lambda r: (RANK.get(r["status"], 5), r["diffs"] or 0, -r["at"]))
+    game = game_size(key(where))
+    return min(rows, key=lambda r: (RANK.get(r["status"], 5), distance(r["diffs"] or 0, r["size"], game) or 0, -r["at"]))
 
 
 def source_of(row):
@@ -194,11 +214,21 @@ def tried(text, where, cc, flags, version=None):
 
 
 def open_functions(limit=50, version=None):
-    """functions tried and never matched: (func, attempts, fewest differing words, last tool)."""
-    q = """SELECT func, COUNT(*) AS n, MIN(CASE WHEN status = 'error' THEN NULL ELSE diffs END) AS fewest, MAX(at)
-           FROM attempt WHERE version = ? GROUP BY func
-           HAVING SUM(status = 'match') = 0 ORDER BY fewest IS NULL, fewest, n DESC LIMIT ?"""
-    return db().execute(q, (version or config.VERSION, int(limit))).fetchall()
+    """functions tried and never matched: (func, attempts, fewest differing words (distance), last
+    time), the closest first."""
+    v = version or config.VERSION
+    q = """SELECT func, status, diffs, size, at FROM attempt WHERE version = ?
+           AND func NOT IN (SELECT func FROM attempt WHERE version = ? AND status = 'match')"""
+    found = {}
+    for func, status, diffs, size, at in db().execute(q, (v, v)):
+        n, fewest, last = found.get(func, (0, None, 0))
+        d = None if status == "error" else distance(diffs, size, game_size(func))
+        if d is not None and (fewest is None or d < fewest):
+            fewest = d
+        found[func] = (n + 1, fewest, max(last, at))
+    rows = sorted(((f, n, fewest, last) for f, (n, fewest, last) in found.items()),
+                  key=lambda r: (r[2] is None, r[2] if r[2] is not None else 0, -r[1]))
+    return rows[:int(limit)]
 
 
 def claim(where, agent, hours=24.0, note=None, version=None):
