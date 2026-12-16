@@ -67,6 +67,9 @@ if (ROOT / "project.local.toml").exists():
         PROJECT.setdefault(_section, {}).update(_keys)
 MAIN = PROJECT["project"]["main"]
 OWN = tuple(PROJECT["project"].get("own", ["game"]))     # the libraries to decompile
+# the libraries whose classes tools/structors.py writes constructors and destructors for.
+# a class's library is what it is; whether its structors are generated is this. default: OWN
+STRUCTOR_LIBRARIES = tuple(PROJECT.get("structors", {}).get("libraries", list(OWN)))
 VERSION = os.environ.get("MATCH_VERSION", MAIN)
 # each version's own number (the one the game's data carries): GAME_VERSION in a source
 GAME_VERSIONS = dict(PROJECT.get("versions", {MAIN: 0}))
@@ -80,12 +83,19 @@ TOOLCHAIN = ROOT / "toolchain"
 LIBRARIES = dict(PROJECT.get("libraries", {}))           # first namespace of a name -> library
 LIBRARY_FILES = dict(PROJECT.get("library_files", {}))   # a source file's name -> library
 PATHS = {k: (ROOT / v).resolve() for k, v in PROJECT.get("paths", {}).items()}
+TINY_MAX = int(PROJECT.get("tiny", {}).get("max", 64))   # default --max for tiny.py and refresh.py --derive
 
 
 def own(library):
     """whether a function of this library (functions.csv's column; '?' when inferred, '' when
     unknown) is one to decompile."""
     return library.rstrip("?") in OWN + ("", "unknown")
+
+
+def structors_for(library):
+    """whether tools/structors.py writes the constructors and destructors of a class of this
+    library ([structors] libraries; by default the ones to decompile)."""
+    return library.rstrip("?") in STRUCTOR_LIBRARIES + ("", "unknown")
 
 
 # compilers: decomp.me's set (toolchain/armcc/<version>/<build>/bin/armcc.exe), and nothing
@@ -206,6 +216,18 @@ class Image:
             source, symbol, addend = self._imports[addr]
             return ("name", (symbol, addend)) if source is None else ("far", (source, symbol, addend))
         return None
+
+    def target_kind(self, addr):
+        """the kind of segment (0 code, 1 constant data, 2 data, 3 bss) the word at addr points
+        into, from its relocation; None when the loader does not fill it from this module. use
+        it, not segment_kind, for a pointer the loader writes: a module's .bss addresses start
+        at 0 and so are also file offsets of its header and code."""
+        if self.name == "code.bin":
+            return None
+        self.reloc(0)
+        if not hasattr(self, "_target_kinds"):
+            self._target_kinds = self._cro.internal_kinds()
+        return self._target_kinds.get(addr)
 
     def in_code(self, addr):
         if self.name == "code.bin":

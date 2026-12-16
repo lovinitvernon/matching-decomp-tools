@@ -44,6 +44,7 @@ The function table:
 | Tool | What |
 | --- | --- |
 | `functable.py` | the function table from a Ghidra project (needs `local/ghidra_server.py`) |
+| `starts.py` | starts nothing calls (vtable slots, the relative init array), for `functable.py` to merge; `--check` reports them only |
 | `tailstarts.py` | starts hidden by a tail call the linker made a NOP |
 | `unreached.py` | starts hidden after code the function before never reaches |
 | `bounds.py` | the scope of unnamed functions from the order of the names (armlink sorts sections) |
@@ -71,7 +72,11 @@ Writing functions without a person:
 
 3DS: `cro.py` (CRO modules: segments, relocations, imports, exports).
 
-`local/`: helpers that need more than the project (`ghidra_server.py`, `ida.py`, `idastarts.py`; both
+C++ names: `itanium.py` (a class's mangled type name for a plain or a template class; the
+names of its constructors, destructors and vtable; a demangler for class names, checked
+against armcc's own symbols in `test_itanium.py`).
+
+`local/`: helpers that need more than the project (`ghidra_import.py` makes the Ghidra project `ghidra_server.py` serves; `ida.py`, `idastarts.py`; both
 decompilers take `typecontext.py`'s context: `ida.py c --types DIR`, the server's `typed` command,
 applied and never saved; `packets.py --decompiler` uses IDA's Hex-Rays when its databases are
 there, else Ghidra's server; off by default, as is `--m2c`: a packet gives the declaration, the

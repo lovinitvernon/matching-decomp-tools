@@ -197,6 +197,78 @@ def check_headers(out_root, paths, emitted, classes, extra=()):
     return bad, clash, errors
 
 
+def order_bases_first(top_level, parents, header_of=None):
+    """Order top-level classes so every base class's header is generated before any class
+    that derives from it (primary or secondary). Ties and cycles break alphabetically."""
+    order, state = [], {}
+    header_of = header_of or {}
+
+    def visit(c):
+        st = state.get(c, 0)
+        if st:
+            return
+        state[c] = 1
+        deps = set()
+        for b, _ in parents.get(c, []):
+            h = header_of.get(b, b)
+            if h in top_level and h != c:
+                deps.add(h)
+        for d in sorted(deps):
+            visit(d)
+        state[c] = 2
+        order.append(c)
+
+    for c in sorted(top_level):
+        visit(c)
+    return order
+
+
+INCLUDE = re.compile(r'^\s*#\s*include\s*"([^"]+)"', re.M)
+SOURCES = (".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".inc")
+
+
+def stale_headers(out_root, unproduced, roots=None):
+    """The generated headers of an earlier run this run did not write that nothing includes any more.
+
+    a generated header this run did not write is thrown away, unless a source or a header
+    that stays includes it (a legacy name of a class, Unk_<tag>_vtable_<HEX>, that the RTTI
+    now names otherwise, and that committed sources still use): deleting it would break those
+    sources, and with them their matches, so a run on unchanged inputs would not give back
+    what is committed. a header kept so keeps the headers it includes in turn."""
+    out_root = Path(out_root)
+    unproduced = {Path(p) for p in unproduced}
+    roots = [Path(r) for r in (roots if roots is not None else (config.ROOT / "src", out_root))]
+
+    def includes(path):
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return set()
+        found = set()
+        for name in INCLUDE.findall(text):
+            for base in (path.parent, out_root):
+                target = (base / name).resolve()
+                found.add(target)
+        return found
+
+    wanted = set()
+    for root in roots:
+        if root.exists():
+            for f in root.rglob("*"):
+                if f.suffix in SOURCES and f.is_file() and f not in unproduced:
+                    wanted |= includes(f)
+    stale = {p.resolve(): p for p in unproduced}
+    keep = set()
+    while True:
+        more = {r for r in stale if r in wanted and r not in keep}
+        if not more:
+            break
+        keep |= more
+        for r in more:
+            wanted |= includes(stale[r])
+    return sorted(p for r, p in stale.items() if r not in keep)
+
+
 def main():
     config.options(__doc__, "--check")
     m = classify.load(interfaces=True)
@@ -301,7 +373,10 @@ def main():
         if top is None or (not any_header and not hand_written(top)):
             return declared_slots[key]
         parts = top.split("::")
-        text = (config.ROOT / "include" / Path(*parts[:-1], parts[-1] + ".h")).read_text(encoding="utf-8", errors="replace")
+        header_path = config.ROOT / "include" / Path(*parts[:-1], parts[-1] + ".h")
+        if not header_path.exists():
+            return declared_slots[key]
+        text = header_path.read_text(encoding="utf-8", errors="replace")
         body = class_body(text, parts[-1])
         for inner in c.split("::")[len(parts):]:
             body = class_body(body, inner) if body else None
@@ -1214,7 +1289,7 @@ def main():
             body.append("};")
             return [indent + line if line else line for line in body], includes, ahead
 
-        for cls in sorted(top_level):
+        for cls in order_bases_first(top_level, m.parents, header_of):
             parts = cls.split("::")
             path = out_root / paths[cls]
             if path.exists() and path not in before:
@@ -1252,6 +1327,8 @@ def main():
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text("\n".join(text), encoding="utf-8", newline="\n")
                 changed += 1
+                for k in [k for k in declared_slots if k[1] and header_of.get(k[0]) == cls]:
+                    declared_slots.pop(k, None)
         enum_paths = []
         for e, (outer, middle, own) in sorted(enum_home.items()):
             if outer is not None:
@@ -1278,7 +1355,9 @@ def main():
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text("\n".join(text), encoding="utf-8", newline="\n")
                 changed += 1
-        for old in set(before) - produced:
+                for k in [k for k in declared_slots if k[1] and header_of.get(k[0]) == cls]:
+                    declared_slots.pop(k, None)
+        for old in stale_headers(out_root, set(before) - produced):
             old.unlink()
         bad, clash, errors = check_headers(out_root, paths, emitted, usable, enum_paths)
         if not (bad - no_members) and not (clash - no_returns):

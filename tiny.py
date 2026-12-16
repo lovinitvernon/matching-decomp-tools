@@ -130,7 +130,7 @@ class Function:
             if loaded is None:
                 return ("const", im.word(at))
             if loaded[0] == "here":
-                if im.in_code(loaded[1]):
+                if im.target_kind(at) == 0:
                     raise Skip("text pointer")
                 symbol = f"data_{self.module}_{loaded[1]:08X}"
             elif loaded[0] == "name" and loaded[1][1] == 0 and re.fullmatch(r"[A-Za-z_]\w*", loaded[1][0]):
@@ -332,6 +332,14 @@ class Function:
         """how many integer arguments a function of this program reads (r0 included)."""
         entry = functable.table().get(self.module, {}).get(target)
         if entry is not None and entry[3] == "stub" and self.module != "code.bin":
+            static = static_target(self.image, target)
+            if static is not None:
+                # a stub the loader fills with an address of the executable (static.crs), not
+                # a name: called by the stub's own name, with the arguments that function reads
+                found = code_args(static)
+                if found is None:
+                    raise Skip("import: static callee arguments")
+                return found
             try:
                 self.imports[target] = imports.resolve(self.image, target)
             except imports.Unsupported as why:
@@ -642,6 +650,8 @@ class Function:
             if entry is not None and entry[3] == "stub" and self.module != "code.bin":
                 try:
                     n = self.arity(self.call)
+                    if self.call not in self.imports:
+                        raise Skip("static import")     # called by the stub's own name, below
                     imp = self.imports[self.call]
                     call = imp.call([self.number(self.reg[i]) for i in range(n)])
                     returns.append(("void", f"    {call};", "\n".join(imp.declarations()) or None))
@@ -689,6 +699,37 @@ class Function:
                 self.check_fresh(self.reg[i])
             if self.call < self.image.text or not self.image.in_text(self.call):
                 raise Skip("call out of the code")
+
+
+_static = {}
+
+
+def static_target(image, stub):
+    """the executable's address a module's import stub at stub is filled with, when the
+    loader fills it from static.crs by address (not by a name); else None."""
+    if image.word(stub) != 0xE51FF004:
+        return None
+    loaded = image.reloc(stub + 4)
+    if not loaded or loaded[0] != "far" or loaded[1][0] != "|static|" or loaded[1][2] != 0:
+        return None
+    if "crs" not in _static:
+        import cro
+        _static["crs"] = cro.Cro(config.ORIG / "romfs" / "static.crs")
+    return _static["crs"].tag(loaded[1][1])
+
+
+def code_args(addr):
+    """how many integer arguments the executable's function at addr reads (r0 included), or
+    None: not a plain ARM function start of the table, or floats, or it cannot be told."""
+    entry = functable.table().get("code.bin", {}).get(addr)
+    if entry is None or entry[2] != "arm" or entry[3] == "stub":
+        return None
+    if "code.bin" not in _static:
+        _static["code.bin"] = config.Image("code.bin")
+    found = slotargs.args_of(_static["code.bin"], addr, entry[0])
+    if found is None or found[1]:
+        return None
+    return found[0]
 
 
 def paths(image, module, start, end):
@@ -890,7 +931,7 @@ def text_of(chunk, note):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--max", type=int, default=64)
+    p.add_argument("--max", type=int, default=config.TINY_MAX)
     p.add_argument("--module", nargs="*")
     p.add_argument("--dry", action="store_true", help="only count what can be read")
     a = p.parse_args()

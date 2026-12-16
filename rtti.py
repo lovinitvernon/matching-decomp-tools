@@ -9,7 +9,10 @@ every class are known by slot. this reads all of it, from the executable and
 from each module (through the relocations and imports the loader would
 apply), and writes:
 
-  config/<version>/classes.csv   module, typeinfo, class, base:offset ...
+  config/<version>/classes.csv   module, typeinfo, class, base:offset ..., flags
+      offset: of a non-virtual base, where it is in the class; of a virtual base, where the
+      class's vtable holds the base's offset (negative): not a place in the object
+      flags: one per base, in the same order: public or nonpublic, and +virtual
   config/<version>/vtables.csv   module, vtable, top, class, slot, target, name
       top: offset of this vtable's subobject in the class (0: the primary one)
       target: the function of the slot (module:address, or the imported name)
@@ -50,6 +53,15 @@ def demangle(name):
     return names[0] if len(names) == 1 and not rest else name
 
 
+# __vmi_class_type_info's __offset_flags: the low byte (the offset is above it)
+VIRTUAL, PUBLIC = 1, 2
+
+
+def base_flag_names(flags):
+    """a base's flags as words: public or nonpublic, then +virtual."""
+    return ("public" if flags & PUBLIC else "nonpublic") + ("+virtual" if flags & VIRTUAL else "")
+
+
 def neg(v):
     return v - (1 << 32) if v & 0x80000000 else v
 
@@ -87,15 +99,31 @@ class Executable(Space):
         return self.image.in_text(at & ~1)
 
     def kinds(self):
-        return {self.exports[n] + 8: k for n, k in KINDS.items() if n in self.exports}
+        """{address point: kind} of the __cxxabiv1 type_info vtables. from their _ZTV exports;
+        a kind whose _ZTV is not exported is the one vtable whose type_info slot is the kind's
+        exported _ZTI (offset-to-top 0, first slot code). more than one candidate: left out."""
+        found = {self.exports[n] + 8: k for n, k in KINDS.items() if n in self.exports}
+        missing = set(KINDS.values()) - set(found.values())
+        tis = {self.exports["_ZTI" + n[4:]]: k for n, k in KINDS.items()
+               if k in missing and "_ZTI" + n[4:] in self.exports}
+        hits = {}
+        for lo, hi in self.ranges:
+            for at in range(lo + 8, hi, 4):
+                t = self.image.word(at - 4)
+                if t in tis and self.image.word(at - 8) == 0 and self.is_code(self.image.word(at)):
+                    hits.setdefault(tis[t], []).append(at)
+        found.update({ats[0]: k for k, ats in hits.items() if len(ats) == 1})
+        return found
 
     def named(self, name):
         return self.exports.get(name)
 
 
 class Module(Space):
-    def __init__(self, cro, others):
+    def __init__(self, cro, others, static_kinds=None):
         self.cro, self.name, self.others = cro, cro.path.stem, others
+        # a type_info vptr imported from static.crs: {address point in code.bin: kind}
+        self.static_kinds = {a: n for n, k in KINDS.items() for a, k2 in (static_kinds or {}).items() if k == k2}
         self.internal = cro.internal()
         self.imports = cro.imports()
         segs = [s for s in cro.segments if s[2] in (1, 2) and s[1]]
@@ -110,6 +138,9 @@ class Module(Space):
                 return "name", (symbol, addend)
             other = self.others.get(source)
             where = other.tag(symbol) if other else None
+            if other is not None and other.path.suffix == ".crs" and where is not None \
+                    and where + addend in self.static_kinds:
+                return "name", (self.static_kinds[where + addend], 8)
             return "far", ((other.path.stem if other else source, where), addend)
         return "raw", self.cro.u32(at)
 
@@ -120,10 +151,11 @@ class Module(Space):
         return self.cro.in_code(at & ~1)
 
 
-def scan(space, kinds_by_address):
+def scan(space, kinds_by_address, base_flags=None):
     """(classes, vtables) of a program. classes: {typeinfo: (name, [(base ref, offset)])};
     a base ref is ('here', address), ('name', symbol) or ('far', (module, address)).
-    vtables: [(vtable, top, class ref, [slot words])]."""
+    vtables: [(vtable, top, class ref, [slot words])]. base_flags, when given, gets
+    {typeinfo: [flags of each base]} (base_flag_names says what they mean)."""
     classes = {}
     for lo, hi in space.ranges:
         for at in range(lo, hi - 8, 4):
@@ -145,17 +177,21 @@ def scan(space, kinds_by_address):
                 continue
             if not re.fullmatch(r"[A-Za-z0-9_]+", name):
                 continue
-            bases = []
+            bases, flags = [], []
             if what == "si":
                 bases.append((space.word(at + 8), 0))
+                flags.append(PUBLIC)
             elif what == "vmi":
                 count = space.word(at + 12)[1]
                 if not isinstance(count, int) or count > 32:
                     continue
                 for i in range(count):
-                    flags = space.word(at + 20 + 8 * i)[1]
-                    bases.append((space.word(at + 16 + 8 * i), neg(flags) >> 8 if isinstance(flags, int) else 0))
+                    word = space.word(at + 20 + 8 * i)[1]
+                    bases.append((space.word(at + 16 + 8 * i), neg(word) >> 8 if isinstance(word, int) else 0))
+                    flags.append(word & 0xFF if isinstance(word, int) else 0)
             classes[at] = (name, [((k, v[0] if k in ("name", "far") else v), off) for (k, v), off in bases])
+            if base_flags is not None:
+                base_flags[at] = flags
     vtables = []
     for lo, hi in space.ranges:
         for at in range(lo + 4, hi - 4, 4):
@@ -190,10 +226,14 @@ def main():
     static = mods.pop("static", None) or next(m for m in mods.values() if m.path.suffix == ".crs")
     mods = {n: m for n, m in mods.items() if m.path.suffix == ".cro"}
     exe = Executable(static)
-    spaces = [exe] + [Module(m, mods) for m in mods.values()]
-    found = {}
+    kinds = exe.kinds()
+    others = dict(mods)
+    others["|static|"] = static     # a module's imports from static.crs resolve
+    spaces = [exe] + [Module(m, others, kinds) for m in mods.values()]
+    found, flags_of = {}, {}
     for space in spaces:
-        found[space.name] = scan(space, exe.kinds() if space is exe else {})
+        flags_of[space.name] = {}
+        found[space.name] = scan(space, kinds if space is exe else {}, flags_of[space.name])
         print(f"{space.name}: {len(found[space.name][0])} classes, {len(found[space.name][1])} vtables", flush=True)
 
     # a base or a vtable's class, as a name
@@ -211,12 +251,13 @@ def main():
     table = functable.table()
     with open(config.CONFIG / "classes.csv", "w", encoding="utf-8", newline="") as f:
         w = csv.writer(f, lineterminator="\n")
-        w.writerow(("module", "typeinfo", "class", "bases"))
+        w.writerow(("module", "typeinfo", "class", "bases", "flags"))
         for module, (classes, _) in found.items():
             for at in sorted(classes):
                 name, bases = classes[at]
                 w.writerow((module, f"{at:08X}", demangle(name),
-                            " ".join(f"{class_name(module, ref)}:{off}" for ref, off in bases)))
+                            " ".join(f"{class_name(module, ref)}:{off}" for ref, off in bases),
+                            " ".join(base_flag_names(f) for f in flags_of[module].get(at, []))))
     slots_total, targets, unnamed = 0, set(), set()
     with open(config.CONFIG / "vtables.csv", "w", encoding="utf-8", newline="") as f:
         w = csv.writer(f, lineterminator="\n")

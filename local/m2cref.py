@@ -141,7 +141,7 @@ def assembly(where):
         else:
             loaded = image.reloc(at)
             if loaded and loaded[0] == "here":
-                value = named(loaded[1], image.in_code(loaded[1]))
+                value = named(loaded[1], image.target_kind(at) == 0)
             elif loaded and loaded[0] == "name":
                 value = loaded[1][0] + (f" + {loaded[1][1]}" if loaded[1][1] else "")
         lines += [f".L{at:08X}:", f"\t.word {value}"]
