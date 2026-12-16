@@ -223,6 +223,52 @@ def order_bases_first(top_level, parents, header_of=None):
     return order
 
 
+INCLUDE = re.compile(r'^\s*#\s*include\s*"([^"]+)"', re.M)
+SOURCES = (".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".inc")
+
+
+def stale_headers(out_root, unproduced, roots=None):
+    """The generated headers of an earlier run this run did not write that nothing includes any more.
+
+    a generated header this run did not write is thrown away, unless a source or a header
+    that stays includes it (a legacy name of a class, Unk_<tag>_vtable_<HEX>, that the RTTI
+    now names otherwise, and that committed sources still use): deleting it would break those
+    sources, and with them their matches, so a run on unchanged inputs would not give back
+    what is committed. a header kept so keeps the headers it includes in turn."""
+    out_root = Path(out_root)
+    unproduced = {Path(p) for p in unproduced}
+    roots = [Path(r) for r in (roots if roots is not None else (config.ROOT / "src", out_root))]
+
+    def includes(path):
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return set()
+        found = set()
+        for name in INCLUDE.findall(text):
+            for base in (path.parent, out_root):
+                target = (base / name).resolve()
+                found.add(target)
+        return found
+
+    wanted = set()
+    for root in roots:
+        if root.exists():
+            for f in root.rglob("*"):
+                if f.suffix in SOURCES and f.is_file() and f not in unproduced:
+                    wanted |= includes(f)
+    stale = {p.resolve(): p for p in unproduced}
+    keep = set()
+    while True:
+        more = {r for r in stale if r in wanted and r not in keep}
+        if not more:
+            break
+        keep |= more
+        for r in more:
+            wanted |= includes(stale[r])
+    return sorted(p for r, p in stale.items() if r not in keep)
+
+
 def main():
     config.options(__doc__, "--check")
     m = classify.load(interfaces=True)
@@ -1311,7 +1357,7 @@ def main():
                 changed += 1
                 for k in [k for k in declared_slots if k[1] and header_of.get(k[0]) == cls]:
                     declared_slots.pop(k, None)
-        for old in set(before) - produced:
+        for old in stale_headers(out_root, set(before) - produced):
             old.unlink()
         bad, clash, errors = check_headers(out_root, paths, emitted, usable, enum_paths)
         if not (bad - no_members) and not (clash - no_returns):

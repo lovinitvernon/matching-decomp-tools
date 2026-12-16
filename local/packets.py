@@ -11,10 +11,29 @@ with its line of functions.csv, the bounds of its name (tools/bounds.py), the in
 functions.txt (every <where> of the batch, with its agent). functions of one class go to
 one agent, so two agents never write the same file.
 
-a local helper: the packets hold the game's instructions and stay in build/.
+    python -I tools/local/packets.py --name f1 --family field::mmodel::MoveCodeBase   # a family
+    python -I tools/local/packets.py --name c1 --class gfl::base::Thread              # one class
+
+sanitized by default: nothing of the game's code, so a packet can go to an agent that works
+without the game (a browser chat, a remote session): no instructions, no other version's
+code, no decompiler's C. what it holds is what the repository already holds (addresses,
+sizes, names, classes, members, callees, signatures, our own matched sources of the same slot
+in the family), the earlier attempts with our sources and the judge's counts. each packet is
+checked for instruction text before it is written (sanitized_problems()); its candidates
+are verified where the game is (scripts/runner.py import, match.py).
+
+--local adds the game's instructions (match.py show), and --decompiler / --m2c a decompiler's
+C, for an agent on this machine: such a packet stays in build/ and never goes to an outside
+AI. (--sanitized is the default and still accepted.)
+
+each function has a tier: 2 when the packet's own evidence can be enough (a function of the
+family matched in the same slot: its source is shown), 3 when the game's code is needed (a
+local session). --tier 2 keeps only the first. --class / --family: every open function of a
+class, or of a base and every class derived from it, with an overview of its slots.
 """
 import argparse
 import csv
+import re
 import json
 import random
 import subprocess
@@ -365,12 +384,287 @@ def reference_c(rows, listed, out):
     return found
 
 
+# a line of match.py show (an address, a word, an instruction), or a word of the game's code
+INSTRUCTION = re.compile(r"^\s*[0-9A-Fa-f]{8}\s+[0-9A-Fa-f]{4,8}\s+\w", re.M)
+FENCED_C = re.compile(r"^```(?:c|asm|arm)\s*$", re.M)
+
+
+# what a sanitized packet asks of an agent that works without the game (a browser chat, a
+# remote session): the rules, the answer's form, and how it is checked where the game is
+CONTRACT = [
+    "You have no access to the game or its compiler; nothing of its code is in this packet. "
+    "Your answer is a candidate: it is checked later, where the game is, and only the "
+    "compiler's MATCH counts.",
+    "",
+    "Rules (the project's AGENTS.md): C++ as the game's programmers wrote it, for armcc 4.1; "
+    "`this` in r0; classes with their virtual functions declared, never a vtable stored by hand; "
+    "no inline assembly, `volatile`, `goto`, weak symbols, `#pragma`, unused locals or no-op "
+    "operations; a name, type or member you guess is marked `// a guess`.",
+    "",
+    "Answer: one fenced ```cpp block per source file. Its first line is `// file: <path under "
+    "src/>`; above each function its `//!` line exactly as given here. Declare what it needs "
+    "(classes, members) in the block or name the header it includes. Say in one line what each "
+    "guess is based on.",
+    "",
+    "When a class's header is shown, `#include` it and do not declare its classes again (that "
+    "does not compile); declare only what it lacks, such as a function it calls.",
+    "",
+    "When the header itself is wrong (a destructor declared as `vfN`, a missing member), give "
+    "the whole corrected header as one more block whose first line is `// file: include/<its "
+    "path>`. It is used only to check your sources, beside the project's headers, and a person "
+    "reviews it before it replaces anything; change in it only what your sources need.",
+    "",
+    "Earlier attempts listed under a function did not match: do not repeat them; start from the "
+    "closest one when it is given.",
+    "",
+]
+
+
+_graph = None
+
+
+def class_graph():
+    """({class: [bases]}, {class: [derived]}) by name, every program's classes.csv."""
+    global _graph
+    if _graph is None:
+        bases, derived = defaultdict(list), defaultdict(list)
+        path = config.CONFIG / "classes.csv"
+        if path.exists():
+            with open(path, encoding="utf-8", newline="") as f:
+                for r in csv.DictReader(f):
+                    for b in r["bases"].split():
+                        name = b.rsplit(":", 1)[0]
+                        if name not in bases[r["class"]]:
+                            bases[r["class"]].append(name)
+                            derived[name].append(r["class"])
+        _graph = (bases, derived)
+    return _graph
+
+
+def family(root):
+    """root and every class derived from it."""
+    _, derived = class_graph()
+    out, todo = set(), [root]
+    while todo:
+        c = todo.pop()
+        if c not in out:
+            out.add(c)
+            todo += derived.get(c, [])
+    return out
+
+
+def family_root(cls):
+    """the base-most class of cls's primary chain."""
+    bases, _ = class_graph()
+    seen = {cls}
+    while bases.get(cls) and bases[cls][0] not in seen:
+        cls = bases[cls][0]
+        seen.add(cls)
+    return cls
+
+
+MARK_LINE = re.compile(r"^\s*//!\s*(\S+)")
+
+
+def function_text(lines, where, most=40):
+    """(index of its //! line, the lines of one function): its //! line and the ones right after
+    it (a D1 and a D0 share one body), then the body up to the next //! (at most `most`)."""
+    key = where.lower().replace("code.bin:", "")
+    for i, line in enumerate(lines):
+        m = MARK_LINE.match(line)
+        if not m or m.group(1).lower().replace("code.bin:", "") != key:
+            continue
+        start = i
+        while start > 0 and MARK_LINE.match(lines[start - 1]):
+            start -= 1
+        out, body = [], False
+        for nxt in lines[start:start + most]:
+            if MARK_LINE.match(nxt):
+                if body:
+                    break
+            elif nxt.strip():
+                body = True
+            out.append(nxt)
+        while out and not out[-1].strip():
+            out.pop()
+        return start, out
+    return None, None
+
+
+WHOLE = 30    # a source this short is shown whole: what it declares around the function is the lesson
+
+
+def only_this(lines, out):
+    """the file is short and holds no function but this one (all its //! lines are this one's)."""
+    marks = lambda ls: sum(1 for l in ls if MARK_LINE.match(l))
+    return len(lines) <= WHOLE and bool(out) and marks(lines) == marks(out)
+
+
+def own_source(source, where, most=40):
+    """our matched source of one function (function_text); a short file whole, since a class it
+    declares itself (a base's virtual destructor, say) is what made it match."""
+    try:
+        lines = (config.ROOT / source).read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return None
+    if only_this(lines, function_text(lines, where, most)[1]):
+        return "\n".join(lines).rstrip()
+    _, out = function_text(lines, where, most)
+    return "\n".join(out) if out else None
+
+
+def slot_siblings(r, matched_rows, limit=2):
+    """[(where, class, source, symbol)] matched in r's slot by a class of r's family."""
+    if not r["class"] or not r["slot"] or r["slot"].startswith("-"):
+        return []
+    fam = family(family_root(r["class"]))
+    found = [m for m in matched_rows.get((r["slot"], r["module"]), []) if m[1] in fam]
+    # a source a person wrote, with the real symbol, shows the shape best; then the class's own
+    found.sort(key=lambda m: ("/generated/" in m[2], not (m[3] or "").startswith("_Z"), m[1] != r["class"]))
+    return found[:limit]
+
+
+def matched_slots():
+    """(matched {(module, start)}, {(slot, module): [(where, class, source, symbol)]}, every row of
+    functions.csv): what report.json says is matched, by virtual slot."""
+    matched, matched_info = set(), {}
+    report = config.BUILD / "report.json"
+    if report.exists():
+        for r in json.loads(report.read_text(encoding="utf-8")):
+            if r.get("status", "match") != "match":
+                continue
+            module, _, off = r["where"].rpartition(":")
+            key = (module or "code.bin", int(off, 16))
+            matched.add(key)        # any source counts: no second try here
+            matched_info[key] = (r["where"], r["source"], r["symbol"])
+    with open(config.CONFIG / "functions.csv", encoding="utf-8", newline="") as f:
+        every = list(csv.DictReader(f))
+    matched_rows = defaultdict(list)
+    for r in every:
+        info = matched_info.get((r["module"], int(r["start"], 16)))
+        if info and r["class"] and r["slot"] and not r["slot"].startswith("-"):
+            matched_rows[(r["slot"], r["module"])].append((info[0], r["class"], info[1], info[2]))
+    return matched, matched_rows, every
+
+
+STRUCTOR = {"D1": "complete-object destructor", "D0": "deleting destructor", "D2": "base-object destructor"}
+
+
+def structor_slot(siblings):
+    """D1, D0 or D2 when the family's matched functions in a slot are that destructor."""
+    kinds = set()
+    for _, _, _, sym in siblings:
+        m = re.search(r"(D[012])Ev$", sym or "")
+        if m:
+            kinds.add("D1" if m.group(1) == "D2" else m.group(1))   # a base's D2: the same destructor
+    return kinds.pop() if len(kinds) == 1 else None
+
+
+def tier(r, siblings):
+    """(2 or 3, why) for one open function."""
+    if siblings:
+        return 2, (f"{len(siblings)} function{'s' if len(siblings) > 1 else ''} of its family matched "
+                   f"in this slot: {'their sources are' if len(siblings) > 1 else 'its source is'} below")
+    if r["slot"].startswith("-") and symbol_hint(r).endswith(("D1Ev", "D0Ev")):
+        return 2, "a destructor thunk: written as the class's virtual destructor"
+    return 3, "no function of its family matched in this slot: its shape needs the game's code"
+
+
+def overview(classes, rows, matched_keys):
+    """the slots of a set of classes: matched and open, with the open sizes."""
+    slots = defaultdict(lambda: [0, []])
+    for r in rows:
+        if r["class"] in classes and r["slot"] and not r["slot"].startswith("-"):
+            size = int(r["end"], 16) - int(r["start"], 16)
+            if (r["module"], int(r["start"], 16)) in matched_keys:
+                slots[int(r["slot"])][0] += 1
+            else:
+                slots[int(r["slot"])][1].append(size)
+    out = [f"{len(classes)} classes. Each virtual slot: functions matched / open (open sizes in bytes).", "",
+           "| slot | matched | open | open sizes |", "|---:|---:|---:|---|"]
+    for s in sorted(slots):
+        m, sizes = slots[s]
+        out.append(f"| {s} | {m} | {len(sizes)} | {', '.join(map(str, sorted(sizes)[:12]))}{' ...' if len(sizes) > 12 else ''} |")
+    return out + [""]
+
+
+HEADER_LINES = 80
+
+RESEARCH = [
+    "Besides sources: what you can tell of the classes (a member's meaning, a slot's name and "
+    "parameters, which classes share code) goes in a list at the end of your answer, each item with "
+    "the functions it rests on. It is reviewed before it goes into the project.",
+    "",
+]
+
+
+def sanitized_problems(text):
+    """why a packet is not free of the game's code: lines that look like disassembly, or a
+    fenced C / assembly block (a decompiler's output). [] when it is clean."""
+    problems = [f"instruction line: {m.group(0).strip()[:40]}" for m in INSTRUCTION.finditer(text)]
+    problems += ["a fenced C or assembly block" for _ in FENCED_C.finditer(text)]
+    return problems
+
+
+def shown_path(path):
+    """a path as a packet may show it: relative to the project, else the file's name only
+    (an absolute path names someone's machine)."""
+    if not path:
+        return "-"
+    q = Path(path)
+    try:
+        return q.resolve().relative_to(config.ROOT.resolve()).as_posix()
+    except (ValueError, OSError):
+        return q.name
+
+
+def excerpt(text, where, most=40):
+    """one function of a source (function_text), with the #include lines it has when they are few."""
+    lines = text.splitlines()
+    i, body = function_text(lines, where, most)
+    if body is None:
+        return "\n".join(lines[:most])
+    if only_this(lines, body):
+        return "\n".join(lines).rstrip()
+    inc = [l for l in lines[:i] if l.lstrip().startswith("#include")]
+    head = inc if len(inc) <= 6 else [f"// ({len(inc)} #include lines of a generated batch left out)"]
+    return "\n".join(head + ([""] if head else []) + body)
+
+
+def earlier_attempts(w, shown=5):
+    """what was tried at a function before (tools/attempts.py): the tools and strategies, how
+    close each came, and the closest source's own function, so a new attempt starts from there.
+    the same text tried again is listed once, with how many times."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    import attempts
+    rows = attempts.history(w)
+    if not rows:
+        return []
+    seen = {}
+    for r in rows:
+        k = (r["text"], r["status"], r["diffs"])
+        seen.setdefault(k, [r, 0])[1] += 1
+    out = [f"Tried {len(rows)} times before, {len(seen)} different sources "
+           f"(`python -I tools/attempts.py show {w}`):", ""]
+    for r, n in list(seen.values())[:shown]:
+        out.append(f"- {r['status']}, {r['diffs'] or 0} words differ: {r['tool']}"
+                   + (f", {r['strategy']}" if r["strategy"] else "") + f" ({shown_path(r['path'])})"
+                   + (f", {n} times" if n > 1 else "")
+                   + (f"; the compiler said: `{r['note']}`" if r["status"] == "error" and r.get("note") else ""))
+    best = attempts.best(w)
+    text = attempts.source_of(best) if best else None
+    if best and best["status"] != "match" and text:
+        out += ["", f"The closest ({best['status']}, {best['diffs']} words differ): start from it, "
+                "do not write it again as it is.", "```cpp", excerpt(text, w).rstrip(), "```"]
+    return out + [""]
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--name", required=True)
-    p.add_argument("--min", type=int, default=17)
-    p.add_argument("--max", type=int, default=64)
-    p.add_argument("--count", type=int, default=50)
+    p.add_argument("--min", type=int)
+    p.add_argument("--max", type=int)
+    p.add_argument("--count", type=int, help="functions in the batch (default 50; with --list, all unless given)")
     p.add_argument("--agents", type=int, default=2)
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--module")
@@ -381,31 +675,51 @@ def main():
     p.add_argument("--m2c", action="store_true",
                    help="add m2c's C (local/m2cref.py) to each function: off by default, an A/B batch of "
                         "2026-11-12 found it no help to Haiku and two forced sources where it was given")
+    p.add_argument("--sanitized", action="store_true", help="the default; kept so older commands still run")
+    p.add_argument("--local", action="store_true",
+                   help="add the game's instructions: for an agent on this machine only, never an outside AI")
+    p.add_argument("--class", dest="cls", help="every open function of this class")
+    p.add_argument("--family", help="every open function of this class and of every class derived from it")
+    p.add_argument("--tier", type=int, choices=(2, 3), help="only the functions of this tier")
     p.add_argument("--ready", action="store_true",
                    help="only functions of classes that are ready: built on a header a person wrote (theirs or a base's)")
     a = p.parse_args()
+    if (a.decompiler or a.m2c) and not a.local:
+        sys.exit("--decompiler and --m2c put a decompiler's C of the game's code in a packet: only with --local")
+    a.sanitized = not a.local
+    count_given = a.count is not None
+    if a.count is None:
+        a.count = 50
+    chosen = family(a.family) if a.family else {a.cls} if a.cls else None
+    if a.min is None:
+        a.min = 0 if chosen else 17
+    if a.max is None:
+        a.max = 512 if chosen else 64
 
-    matched = set()
-    report = config.BUILD / "report.json"
-    if report.exists():
-        for r in json.loads(report.read_text(encoding="utf-8")):
-            module, _, off = r["where"].rpartition(":")
-            matched.add((module or "code.bin", int(off, 16)))        # any source counts: no second try here
-    with open(config.CONFIG / "functions.csv", encoding="utf-8", newline="") as f:
-        rows = [r for r in csv.DictReader(f)
+    matched, matched_rows, every = matched_slots()
+    if True:
+        rows = [r for r in every
                 if r["kind"] not in ("stub", "lib") and r["mode"] == "arm"
+                and (chosen is None or r["class"] in chosen)
                 and r["library"].rstrip("?") in TARGET
                 and a.min <= int(r["end"], 16) - int(r["start"], 16) <= a.max
                 and (r["module"], int(r["start"], 16)) not in matched
-                and (not a.module or r["module"] == a.module)]
-    if a.list:
+                and (not a.module or r["module"] == a.module)
+                and (chosen is None or r["library"].rstrip("?") in TARGET or True)]
+    if chosen is not None:
+        if not rows:
+            sys.exit(f"no open function of {a.family or a.cls} between {a.min} and {a.max} bytes")
+        rows.sort(key=lambda r: (r["module"], r["class"], int(r["slot"]) if r["slot"].lstrip("-").isdigit() else 999,
+                                 r["start"]))
+        rows = rows[:a.count]
+    elif a.list:
         wanted = set()
         for w in Path(a.list).read_text(encoding="utf-8").split():
             module, _, addr = w.rpartition(":")
             wanted.add((module or "code.bin", int(addr, 16)))
         with open(config.CONFIG / "functions.csv", encoding="utf-8", newline="") as f:
             rows = [r for r in csv.DictReader(f) if (r["module"], int(r["start"], 16)) in wanted]
-    else:
+    if chosen is None and not a.list:
         if a.ready:
             ready = ready_classes()
             rows = [r for r in rows if r["class"] in ready]
@@ -429,6 +743,16 @@ def main():
         scope = scopes.get(int(r["start"], 16), {}).get("scope", "") if r["module"] == "code.bin" else ""
         return r["class"] or scope
 
+    sibs = {id(r): slot_siblings(r, matched_rows) for r in rows}
+    tiers = {id(r): tier(r, sibs[id(r)]) for r in rows}
+    if a.tier:
+        rows = [r for r in rows if tiers[id(r)][0] == a.tier]
+        if not rows:
+            print(f"no function of tier {a.tier}: no packet written")
+            return
+    if a.list and count_given:
+        rows = rows[:a.count]
+
     # one class, one agent
     groups = defaultdict(list)
     for r in rows:
@@ -447,11 +771,17 @@ def main():
         print("not offered:", dict(reasons))
     listed = out / "list.txt"
     listed.write_text("\n".join(where(r).replace("0x", "0x") for r in rows) + "\n", encoding="utf-8")
-    decompiled = reference_c(rows, listed, out) if a.decompiler else {}
+    decompiled = reference_c(rows, listed, out) if a.decompiler and not a.sanitized else {}
 
     lines = []
     for n, funcs in enumerate(agents, 1):
         text = [f"# Batch {a.name}, agent {n}: {len(funcs)} functions", ""]
+        headers_shown = set()
+        if a.sanitized:
+            text += CONTRACT
+        if chosen is not None:
+            text += [f"## The {'family of ' + a.family if a.family else 'class ' + a.cls}", ""]
+            text += overview(chosen, every, matched) + RESEARCH
         for r in funcs:
             w, start = where(r), int(r["start"], 16)
             size = int(r["end"], 16) - start
@@ -462,6 +792,7 @@ def main():
                 if b["scope"]:
                     known.append(f"- scope (from the order of the names): {b['scope']}" + (", a const member function" if b["const"] else ""))
                 known.append(f"- its mangled name is between `{b['after']}` and `{b['before']}`")
+            header_file = None
             cls = owner(r)
             if cls:
                 parts = cls.split("::")
@@ -469,6 +800,7 @@ def main():
                     header = Path(*parts[:k]).with_suffix(".h")
                     if (config.ROOT / "include" / header).exists():
                         known.append(f"- header: include/{header.as_posix()}")
+                        header_file = header
                         break
             declared = declaration(r)
             if declared:
@@ -489,7 +821,36 @@ def main():
             called = callees(r)
             if called:
                 known.append("- it calls: " + "; ".join(called))
+            kind = structor_slot(sibs[id(r)])
+            if kind and not symbol_hint(r).endswith(f"{kind}Ev"):
+                short = r["class"].split("::")[-1]
+                m = re.match(r"^(_ZN.+?)\d+vf\d+$", symbol_hint(r))
+                mangled = m.group(1) if m else None
+                known.append(f"- in this family slot {r['slot']} is the {STRUCTOR[kind]}: the matched functions "
+                             f"of this slot are `~Class()` ({kind}). Write `{short}::~{short}()`"
+                             + (f"; its symbol is `{mangled}{kind}Ev`, not the one above" if mangled else "")
+                             + ". The header's `vf" + r["slot"] + "` is a name given before this was known"
+                             + (": declare `virtual ~" + short + "();` there, and the base class's destructor "
+                                "virtual too (a header proposal), as the matched sources do."
+                                if kind in ("D1", "D2") else "."))
+            level, why = tiers[id(r)]
+            known.append(f"- tier {level}: {why}")
             text += known + [""]
+            if a.sanitized and header_file and header_file not in headers_shown:
+                headers_shown.add(header_file)
+                lines_h = (config.ROOT / "include" / header_file).read_text(encoding="utf-8", errors="replace").splitlines()
+                cut = lines_h[:HEADER_LINES] + ([f"// ... ({len(lines_h) - HEADER_LINES} more lines)"]
+                                                if len(lines_h) > HEADER_LINES else [])
+                text += [f"The header include/{header_file.as_posix()} (shown once in this packet):",
+                         "```cpp", *cut, "```", ""]
+            for sw, scls, ssrc, ssym in sibs[id(r)]:
+                body = own_source(ssrc, sw)
+                if body:
+                    text += [f"Matched in the same slot: {scls} ({ssrc}):", "```cpp", body, "```", ""]
+            if a.sanitized:
+                text += earlier_attempts(w)
+                lines.append(f"{w} agent_{n}")
+                continue
             shown = subprocess.run([sys.executable, "-I", str(config.ROOT / "tools" / "match.py"), "show", w],
                                    capture_output=True, text=True, cwd=config.ROOT)
             text += ["```", shown.stdout.rstrip(), "```", ""]
@@ -513,7 +874,12 @@ def main():
                         text += ["m2c (a reference of what it does, not a draft):", "```c", ref, "```", ""]
                 except Exception:
                     pass
+            text += earlier_attempts(w)
             lines.append(f"{w} agent_{n}")
+        if a.sanitized:
+            bad = sanitized_problems("\n".join(text))
+            if bad:
+                sys.exit(f"agent_{n}.md is not free of the game's code ({len(bad)}: {bad[0]}); not written")
         (out / f"agent_{n}.md").write_text("\n".join(text), encoding="utf-8", newline="\n")
         print(f"agent_{n}.md: {len(funcs)} functions, {len(chr(10).join(text))} characters")
     (out / "functions.txt").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")

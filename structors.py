@@ -420,8 +420,15 @@ def canonical(where):
 _elsewhere = None
 
 
+def yields(source):
+    """a generated source that gives way to this tool's: tiny.py's."""
+    return "/generated/tiny_" in source
+
+
 def matched_elsewhere():
-    """the functions that some source other than this tool's already matches (read once)."""
+    """the functions that some source other than this tool's already matches (read once).
+    tiny.py's files do not count: tiny yields to this tool (it skips what a dtors file has), so
+    counting them here made the two drop and rewrite one function on alternate runs."""
     global _elsewhere
     if _elsewhere is not None:
         return _elsewhere
@@ -431,7 +438,8 @@ def matched_elsewhere():
         return _elsewhere
     out = set()
     for d in json.loads(path.read_text(encoding="utf-8")):
-        if d["status"] == "match" and "/generated/dtors_" not in d["source"].replace("\\", "/"):
+        source = d["source"].replace("\\", "/")
+        if d["status"] == "match" and "/generated/dtors_" not in source and not yields(source):
             out.add(canonical(d["where"]))
     _elsewhere = out
     return out
