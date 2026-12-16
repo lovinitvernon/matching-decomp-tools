@@ -524,6 +524,29 @@ def slot_siblings(r, matched_rows, limit=2):
     return found[:limit]
 
 
+def matched_slots():
+    """(matched {(module, start)}, {(slot, module): [(where, class, source, symbol)]}, every row of
+    functions.csv): what report.json says is matched, by virtual slot."""
+    matched, matched_info = set(), {}
+    report = config.BUILD / "report.json"
+    if report.exists():
+        for r in json.loads(report.read_text(encoding="utf-8")):
+            if r.get("status", "match") != "match":
+                continue
+            module, _, off = r["where"].rpartition(":")
+            key = (module or "code.bin", int(off, 16))
+            matched.add(key)        # any source counts: no second try here
+            matched_info[key] = (r["where"], r["source"], r["symbol"])
+    with open(config.CONFIG / "functions.csv", encoding="utf-8", newline="") as f:
+        every = list(csv.DictReader(f))
+    matched_rows = defaultdict(list)
+    for r in every:
+        info = matched_info.get((r["module"], int(r["start"], 16)))
+        if info and r["class"] and r["slot"] and not r["slot"].startswith("-"):
+            matched_rows[(r["slot"], r["module"])].append((info[0], r["class"], info[1], info[2]))
+    return matched, matched_rows, every
+
+
 STRUCTOR = {"D1": "complete-object destructor", "D0": "deleting destructor", "D2": "base-object destructor"}
 
 
@@ -673,23 +696,7 @@ def main():
     if a.max is None:
         a.max = 512 if chosen else 64
 
-    matched, matched_info = set(), {}
-    report = config.BUILD / "report.json"
-    if report.exists():
-        for r in json.loads(report.read_text(encoding="utf-8")):
-            if r.get("status", "match") != "match":
-                continue
-            module, _, off = r["where"].rpartition(":")
-            key = (module or "code.bin", int(off, 16))
-            matched.add(key)        # any source counts: no second try here
-            matched_info[key] = (r["where"], r["source"], r["symbol"])
-    with open(config.CONFIG / "functions.csv", encoding="utf-8", newline="") as f:
-        every = list(csv.DictReader(f))
-    matched_rows = defaultdict(list)
-    for r in every:
-        info = matched_info.get((r["module"], int(r["start"], 16)))
-        if info and r["class"] and r["slot"] and not r["slot"].startswith("-"):
-            matched_rows[(r["slot"], r["module"])].append((info[0], r["class"], info[1], info[2]))
+    matched, matched_rows, every = matched_slots()
     if True:
         rows = [r for r in every
                 if r["kind"] not in ("stub", "lib") and r["mode"] == "arm"

@@ -70,6 +70,20 @@ class AttemptsTests(unittest.TestCase):
                         [("differ", 5, 0, 16), ("differ", 1, 0, 16)], "cc", "-O3")
         self.assertEqual([r[0] for r in attempts.open_functions()], ["code.bin:00100010", "code.bin:00100000"])
 
+    def test_claims_are_leases(self):
+        self.assertIsNone(attempts.claim("0x00100000", "a", hours=1))
+        self.assertEqual(attempts.claim("code.bin:0x00100000", "b"), "a")     # one function, two spellings
+        self.assertIsNone(attempts.claim("0x00100000", "a", hours=2))         # renews its own
+        self.assertIn("code.bin:00100000", attempts.claims())
+        self.assertFalse(attempts.release("0x00100000", "b"))
+        self.assertTrue(attempts.release("0x00100000", "a"))
+        self.assertEqual(attempts.claims(), {})
+
+    def test_an_expired_claim_is_taken_over(self):
+        attempts.claim("0x00100000", "a", hours=-1)
+        self.assertEqual(attempts.claims(), {})
+        self.assertIsNone(attempts.claim("0x00100000", "b"))
+
     def test_turned_off(self):
         with mock.patch.dict(os.environ, {"MATCH_NO_ATTEMPTS": "1"}):
             attempts.record(self.src, [("0x00100000", "f")], [("differ", 1, 0, 16)], "cc", "-O3")

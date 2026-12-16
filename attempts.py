@@ -49,6 +49,15 @@ CREATE TABLE IF NOT EXISTS attempt (
 );
 CREATE INDEX IF NOT EXISTS attempt_func ON attempt (func, version);
 CREATE INDEX IF NOT EXISTS attempt_text ON attempt (text, func);
+CREATE TABLE IF NOT EXISTS claim (   -- who works on a function: a lease, so two never do
+    func TEXT NOT NULL,
+    version TEXT NOT NULL,
+    agent TEXT NOT NULL,
+    at REAL NOT NULL,
+    until REAL NOT NULL,
+    note TEXT,
+    PRIMARY KEY (func, version)
+);
 """
 
 _db = None
@@ -190,6 +199,36 @@ def open_functions(limit=50, version=None):
            FROM attempt WHERE version = ? GROUP BY func
            HAVING SUM(status = 'match') = 0 ORDER BY fewest IS NULL, fewest, n DESC LIMIT ?"""
     return db().execute(q, (version or config.VERSION, int(limit))).fetchall()
+
+
+def claim(where, agent, hours=24.0, note=None, version=None):
+    """lease a function to agent for hours; None when done, else who holds it. the same agent
+    renews its own lease; an expired one is taken over."""
+    v, func, now = version or config.VERSION, key(where), time.time()
+    d = db()
+    with d:
+        row = d.execute("SELECT agent, until FROM claim WHERE func = ? AND version = ?", (func, v)).fetchone()
+        if row and row[0] != agent and row[1] > now:
+            return row[0]
+        d.execute("INSERT OR REPLACE INTO claim (func, version, agent, at, until, note) VALUES (?,?,?,?,?,?)",
+                  (func, v, agent, now, now + hours * 3600, note))
+    return None
+
+
+def release(where, agent, version=None):
+    """end agent's lease; True when it held one."""
+    d = db()
+    with d:
+        n = d.execute("DELETE FROM claim WHERE func = ? AND version = ? AND agent = ?",
+                      (key(where), version or config.VERSION, agent)).rowcount
+    return n > 0
+
+
+def claims(version=None):
+    """the leases not expired: {func: (agent, until, note)}."""
+    rows = db().execute("SELECT func, agent, until, note FROM claim WHERE version = ? AND until > ?",
+                        (version or config.VERSION, time.time())).fetchall()
+    return {f: (a, u, n) for f, a, u, n in rows}
 
 
 def main():
