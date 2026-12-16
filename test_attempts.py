@@ -70,6 +70,13 @@ class AttemptsTests(unittest.TestCase):
                         [("differ", 5, 0, 16), ("differ", 1, 0, 16)], "cc", "-O3")
         self.assertEqual([r[0] for r in attempts.open_functions()], ["code.bin:00100010", "code.bin:00100000"])
 
+    def test_a_size_gap_counts_its_words(self):
+        self.assertEqual(attempts.distance(2, 4, 80), 2 + 18)       # one word against twenty
+        self.assertEqual(attempts.distance(2, 8, 12), 2)            # one word short: as match.py
+        self.assertEqual(attempts.distance(3, 12, 12), 3)
+        self.assertEqual(attempts.distance(1, None, 12), 1)         # unknown sizes: as given
+        self.assertIsNone(attempts.distance(None, 4, 8))
+
     def test_claims_are_leases(self):
         self.assertIsNone(attempts.claim("0x00100000", "a", hours=1))
         self.assertEqual(attempts.claim("code.bin:0x00100000", "b"), "a")     # one function, two spellings
