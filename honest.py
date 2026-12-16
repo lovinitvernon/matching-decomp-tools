@@ -166,7 +166,10 @@ def flags_known(cc, flags):
                 if line:
                     c, _, f = line.partition(" ")
                     _flagsets.add((c, " ".join(f.split())))
-    return (cc or config.DEFAULT_CC, " ".join((flags or config.DEFAULT_FLAGS).split())) in _flagsets
+    # an include path (-I) chooses which headers are read, which the check's cache keys on; it
+    # cannot change how the compiler generates code, so it is not a flag of its own here
+    flags = re.sub(r"\s-I\s*\S+", "", " " + (flags or config.DEFAULT_FLAGS))
+    return (cc or config.DEFAULT_CC, " ".join(flags.split())) in _flagsets
 
 
 def reasons(source, log="", cc=None, flags=None):
