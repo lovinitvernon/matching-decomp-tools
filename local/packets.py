@@ -622,7 +622,7 @@ def main():
     p.add_argument("--name", required=True)
     p.add_argument("--min", type=int)
     p.add_argument("--max", type=int)
-    p.add_argument("--count", type=int, default=50)
+    p.add_argument("--count", type=int, help="functions in the batch (default 50; with --list, all unless given)")
     p.add_argument("--agents", type=int, default=2)
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--module")
@@ -645,6 +645,9 @@ def main():
     if (a.decompiler or a.m2c) and not a.local:
         sys.exit("--decompiler and --m2c put a decompiler's C of the game's code in a packet: only with --local")
     a.sanitized = not a.local
+    count_given = a.count is not None
+    if a.count is None:
+        a.count = 50
     chosen = family(a.family) if a.family else {a.cls} if a.cls else None
     if a.min is None:
         a.min = 0 if chosen else 17
@@ -719,7 +722,10 @@ def main():
     if a.tier:
         rows = [r for r in rows if tiers[id(r)][0] == a.tier]
         if not rows:
-            sys.exit(f"no function of tier {a.tier}")
+            print(f"no function of tier {a.tier}: no packet written")
+            return
+    if a.list and count_given:
+        rows = rows[:a.count]
 
     # one class, one agent
     groups = defaultdict(list)
