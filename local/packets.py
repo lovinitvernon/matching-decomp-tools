@@ -12,9 +12,17 @@ functions.txt (every <where> of the batch, with its agent). functions of one cla
 one agent, so two agents never write the same file.
 
 a local helper: the packets hold the game's instructions and stay in build/.
+
+--sanitized writes packets with nothing of the game's code, for an agent that works without
+the game (a remote session): no instructions, no other version's code, no decompiler's C. what
+stays is what the repository already holds (addresses, sizes, names, classes, members,
+callees, signatures), the earlier attempts with our own sources and the judge's counts. each
+packet is checked for instruction text before it is written (sanitized_problems()); its
+candidates are verified where the game is, by match.py.
 """
 import argparse
 import csv
+import re
 import json
 import random
 import subprocess
@@ -365,6 +373,19 @@ def reference_c(rows, listed, out):
     return found
 
 
+# a line of match.py show (an address, a word, an instruction), or a word of the game's code
+INSTRUCTION = re.compile(r"^\s*[0-9A-Fa-f]{8}\s+[0-9A-Fa-f]{4,8}\s+\w", re.M)
+FENCED_C = re.compile(r"^```(?:c|asm|arm)\s*$", re.M)
+
+
+def sanitized_problems(text):
+    """why a packet is not free of the game's code: lines that look like disassembly, or a
+    fenced C / assembly block (a decompiler's output). [] when it is clean."""
+    problems = [f"instruction line: {m.group(0).strip()[:40]}" for m in INSTRUCTION.finditer(text)]
+    problems += ["a fenced C or assembly block" for _ in FENCED_C.finditer(text)]
+    return problems
+
+
 def earlier_attempts(w, shown=5):
     """what was tried at a function before (tools/attempts.py): the tools and strategies, how
     close each came, and the closest source, so a new attempt starts from there."""
@@ -401,6 +422,8 @@ def main():
     p.add_argument("--m2c", action="store_true",
                    help="add m2c's C (local/m2cref.py) to each function: off by default, an A/B batch of "
                         "2026-11-12 found it no help to Haiku and two forced sources where it was given")
+    p.add_argument("--sanitized", action="store_true",
+                   help="nothing of the game's code (no instructions, no decompiler): for an agent without the game")
     p.add_argument("--ready", action="store_true",
                    help="only functions of classes that are ready: built on a header a person wrote (theirs or a base's)")
     a = p.parse_args()
@@ -467,7 +490,7 @@ def main():
         print("not offered:", dict(reasons))
     listed = out / "list.txt"
     listed.write_text("\n".join(where(r).replace("0x", "0x") for r in rows) + "\n", encoding="utf-8")
-    decompiled = reference_c(rows, listed, out) if a.decompiler else {}
+    decompiled = reference_c(rows, listed, out) if a.decompiler and not a.sanitized else {}
 
     lines = []
     for n, funcs in enumerate(agents, 1):
@@ -510,6 +533,10 @@ def main():
             if called:
                 known.append("- it calls: " + "; ".join(called))
             text += known + [""]
+            if a.sanitized:
+                text += earlier_attempts(w)
+                lines.append(f"{w} agent_{n}")
+                continue
             shown = subprocess.run([sys.executable, "-I", str(config.ROOT / "tools" / "match.py"), "show", w],
                                    capture_output=True, text=True, cwd=config.ROOT)
             text += ["```", shown.stdout.rstrip(), "```", ""]
@@ -535,6 +562,10 @@ def main():
                     pass
             text += earlier_attempts(w)
             lines.append(f"{w} agent_{n}")
+        if a.sanitized:
+            bad = sanitized_problems("\n".join(text))
+            if bad:
+                sys.exit(f"agent_{n}.md is not free of the game's code ({len(bad)}: {bad[0]}); not written")
         (out / f"agent_{n}.md").write_text("\n".join(text), encoding="utf-8", newline="\n")
         print(f"agent_{n}.md: {len(funcs)} functions, {len(chr(10).join(text))} characters")
     (out / "functions.txt").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")

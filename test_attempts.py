@@ -88,6 +88,16 @@ class AttemptsTests(unittest.TestCase):
         self.assertEqual(permute.resume_text(near, "0x00100000"), near)
         self.assertEqual(permute.resume_text("x", "0x00100010"), "x")     # nothing tried there
 
+    def test_sanitized_packets_reject_game_code(self):
+        import sys
+        sys.path.insert(0, str(Path(attempts.__file__).resolve().parent / "local"))
+        import packets
+        clean = "## 0x00100000  (16 bytes)\n\n- it calls: 00100010 g\n\n```cpp\nvoid f() {}\n```\n"
+        self.assertEqual(packets.sanitized_problems(clean), [])
+        shown = clean + "```\n00100000  E59F100C  ldr r1, [pc, #0xc]\n```\n"
+        self.assertTrue(packets.sanitized_problems(shown))
+        self.assertTrue(packets.sanitized_problems(clean + "```c\nint f(void) { return 0; }\n```\n"))
+
     def test_never_raises(self):
         attempts.record(self.base / "missing.cpp", [("0x00100000", "f")], [("error", 0, 0, 0)], "cc", "-O3")
         self.assertEqual(attempts.history("0x00100000"), [])
