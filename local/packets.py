@@ -409,6 +409,11 @@ CONTRACT = [
     "When a class's header is shown, `#include` it and do not declare its classes again (that "
     "does not compile); declare only what it lacks, such as a function it calls.",
     "",
+    "When the header itself is wrong (a destructor declared as `vfN`, a missing member), give "
+    "the whole corrected header as one more block whose first line is `// file: include/<its "
+    "path>`. It is used only to check your sources, beside the project's headers, and a person "
+    "reviews it before it replaces anything; change in it only what your sources need.",
+    "",
     "Earlier attempts listed under a function did not match: do not repeat them; start from the "
     "closest one when it is given.",
     "",
@@ -486,12 +491,24 @@ def function_text(lines, where, most=40):
     return None, None
 
 
+WHOLE = 30    # a source this short is shown whole: what it declares around the function is the lesson
+
+
+def only_this(lines, out):
+    """the file is short and holds no function but this one (all its //! lines are this one's)."""
+    marks = lambda ls: sum(1 for l in ls if MARK_LINE.match(l))
+    return len(lines) <= WHOLE and bool(out) and marks(lines) == marks(out)
+
+
 def own_source(source, where, most=40):
-    """our matched source of one function (function_text)."""
+    """our matched source of one function (function_text); a short file whole, since a class it
+    declares itself (a base's virtual destructor, say) is what made it match."""
     try:
         lines = (config.ROOT / source).read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
         return None
+    if only_this(lines, function_text(lines, where, most)[1]):
+        return "\n".join(lines).rstrip()
     _, out = function_text(lines, where, most)
     return "\n".join(out) if out else None
 
@@ -584,6 +601,8 @@ def excerpt(text, where, most=40):
     i, body = function_text(lines, where, most)
     if body is None:
         return "\n".join(lines[:most])
+    if only_this(lines, body):
+        return "\n".join(lines).rstrip()
     inc = [l for l in lines[:i] if l.lstrip().startswith("#include")]
     head = inc if len(inc) <= 6 else [f"// ({len(inc)} #include lines of a generated batch left out)"]
     return "\n".join(head + ([""] if head else []) + body)
@@ -803,7 +822,10 @@ def main():
                 known.append(f"- in this family slot {r['slot']} is the {STRUCTOR[kind]}: the matched functions "
                              f"of this slot are `~Class()` ({kind}). Write `{short}::~{short}()`"
                              + (f"; its symbol is `{mangled}{kind}Ev`, not the one above" if mangled else "")
-                             + ". The header's `vf" + r["slot"] + "` is a name given before this was known.")
+                             + ". The header's `vf" + r["slot"] + "` is a name given before this was known"
+                             + (": declare `virtual ~" + short + "();` there, and the base class's destructor "
+                                "virtual too (a header proposal), as the matched sources do."
+                                if kind in ("D1", "D2") else "."))
             level, why = tiers[id(r)]
             known.append(f"- tier {level}: {why}")
             text += known + [""]
