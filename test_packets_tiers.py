@@ -72,6 +72,10 @@ class TextTests(unittest.TestCase):
     SRC = "\n".join(['#include "a.h"', "", "//! 0x00100000 _ZN1AD1Ev", "//! 0x00100010 _ZN1AD0Ev",
                      "A::~A() {}", "", "//! 0x00100020 f", "void f() {}"])
 
+    def test_a_short_file_of_one_function_is_whole(self):
+        src = "namespace b {\nclass B { public: virtual ~B(); };\n}\n//! 0x00100000 _ZN1AD1Ev\nA::~A() {}\n"
+        self.assertIn("virtual ~B();", packets.excerpt(src, "0x00100000"))
+
     def test_a_shared_body_comes_with_both_markers(self):
         lines = self.SRC.splitlines()
         for where in ("0x00100010", "code.bin:0x00100000"):

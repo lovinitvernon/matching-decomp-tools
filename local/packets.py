@@ -409,6 +409,11 @@ CONTRACT = [
     "When a class's header is shown, `#include` it and do not declare its classes again (that "
     "does not compile); declare only what it lacks, such as a function it calls.",
     "",
+    "When the header itself is wrong (a destructor declared as `vfN`, a missing member), give "
+    "the whole corrected header as one more block whose first line is `// file: include/<its "
+    "path>`. It is used only to check your sources, beside the project's headers, and a person "
+    "reviews it before it replaces anything; change in it only what your sources need.",
+    "",
     "Earlier attempts listed under a function did not match: do not repeat them; start from the "
     "closest one when it is given.",
     "",
@@ -486,12 +491,24 @@ def function_text(lines, where, most=40):
     return None, None
 
 
+WHOLE = 30    # a source this short is shown whole: what it declares around the function is the lesson
+
+
+def only_this(lines, out):
+    """the file is short and holds no function but this one (all its //! lines are this one's)."""
+    marks = lambda ls: sum(1 for l in ls if MARK_LINE.match(l))
+    return len(lines) <= WHOLE and bool(out) and marks(lines) == marks(out)
+
+
 def own_source(source, where, most=40):
-    """our matched source of one function (function_text)."""
+    """our matched source of one function (function_text); a short file whole, since a class it
+    declares itself (a base's virtual destructor, say) is what made it match."""
     try:
         lines = (config.ROOT / source).read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
         return None
+    if only_this(lines, function_text(lines, where, most)[1]):
+        return "\n".join(lines).rstrip()
     _, out = function_text(lines, where, most)
     return "\n".join(out) if out else None
 
@@ -505,6 +522,29 @@ def slot_siblings(r, matched_rows, limit=2):
     # a source a person wrote, with the real symbol, shows the shape best; then the class's own
     found.sort(key=lambda m: ("/generated/" in m[2], not (m[3] or "").startswith("_Z"), m[1] != r["class"]))
     return found[:limit]
+
+
+def matched_slots():
+    """(matched {(module, start)}, {(slot, module): [(where, class, source, symbol)]}, every row of
+    functions.csv): what report.json says is matched, by virtual slot."""
+    matched, matched_info = set(), {}
+    report = config.BUILD / "report.json"
+    if report.exists():
+        for r in json.loads(report.read_text(encoding="utf-8")):
+            if r.get("status", "match") != "match":
+                continue
+            module, _, off = r["where"].rpartition(":")
+            key = (module or "code.bin", int(off, 16))
+            matched.add(key)        # any source counts: no second try here
+            matched_info[key] = (r["where"], r["source"], r["symbol"])
+    with open(config.CONFIG / "functions.csv", encoding="utf-8", newline="") as f:
+        every = list(csv.DictReader(f))
+    matched_rows = defaultdict(list)
+    for r in every:
+        info = matched_info.get((r["module"], int(r["start"], 16)))
+        if info and r["class"] and r["slot"] and not r["slot"].startswith("-"):
+            matched_rows[(r["slot"], r["module"])].append((info[0], r["class"], info[1], info[2]))
+    return matched, matched_rows, every
 
 
 STRUCTOR = {"D1": "complete-object destructor", "D0": "deleting destructor", "D2": "base-object destructor"}
@@ -584,6 +624,8 @@ def excerpt(text, where, most=40):
     i, body = function_text(lines, where, most)
     if body is None:
         return "\n".join(lines[:most])
+    if only_this(lines, body):
+        return "\n".join(lines).rstrip()
     inc = [l for l in lines[:i] if l.lstrip().startswith("#include")]
     head = inc if len(inc) <= 6 else [f"// ({len(inc)} #include lines of a generated batch left out)"]
     return "\n".join(head + ([""] if head else []) + body)
@@ -654,23 +696,7 @@ def main():
     if a.max is None:
         a.max = 512 if chosen else 64
 
-    matched, matched_info = set(), {}
-    report = config.BUILD / "report.json"
-    if report.exists():
-        for r in json.loads(report.read_text(encoding="utf-8")):
-            if r.get("status", "match") != "match":
-                continue
-            module, _, off = r["where"].rpartition(":")
-            key = (module or "code.bin", int(off, 16))
-            matched.add(key)        # any source counts: no second try here
-            matched_info[key] = (r["where"], r["source"], r["symbol"])
-    with open(config.CONFIG / "functions.csv", encoding="utf-8", newline="") as f:
-        every = list(csv.DictReader(f))
-    matched_rows = defaultdict(list)
-    for r in every:
-        info = matched_info.get((r["module"], int(r["start"], 16)))
-        if info and r["class"] and r["slot"] and not r["slot"].startswith("-"):
-            matched_rows[(r["slot"], r["module"])].append((info[0], r["class"], info[1], info[2]))
+    matched, matched_rows, every = matched_slots()
     if True:
         rows = [r for r in every
                 if r["kind"] not in ("stub", "lib") and r["mode"] == "arm"
@@ -803,7 +829,10 @@ def main():
                 known.append(f"- in this family slot {r['slot']} is the {STRUCTOR[kind]}: the matched functions "
                              f"of this slot are `~Class()` ({kind}). Write `{short}::~{short}()`"
                              + (f"; its symbol is `{mangled}{kind}Ev`, not the one above" if mangled else "")
-                             + ". The header's `vf" + r["slot"] + "` is a name given before this was known.")
+                             + ". The header's `vf" + r["slot"] + "` is a name given before this was known"
+                             + (": declare `virtual ~" + short + "();` there, and the base class's destructor "
+                                "virtual too (a header proposal), as the matched sources do."
+                                if kind in ("D1", "D2") else "."))
             level, why = tiers[id(r)]
             known.append(f"- tier {level}: {why}")
             text += known + [""]

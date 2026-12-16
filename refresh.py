@@ -33,7 +33,13 @@ def main():
     began = time.time()
     for step, version in [(s, config.MAIN) for s in steps] + OTHERS:
         t = time.time()
-        env = dict(os.environ, MATCH_VERSION=version)
+        # each tool's checks are recorded under its own name (attempts.py), so what a generator
+        # finds stays its own; the caller's MATCH_TOOL, if any, goes to the strategy
+        given = os.environ.get("MATCH_TOOL")
+        strategy = "; ".join(x for x in (os.environ.get("MATCH_STRATEGY"), given and f"via {given}") if x)
+        env = dict(os.environ, MATCH_VERSION=version, MATCH_TOOL=step[0])
+        if strategy:
+            env["MATCH_STRATEGY"] = strategy
         r = subprocess.run([sys.executable, "-I", str(tools / step[0]), *step[1:]], cwd=config.ROOT, capture_output=True,
                            text=True, env=env)
         lines = (r.stdout + r.stderr).strip().splitlines()
