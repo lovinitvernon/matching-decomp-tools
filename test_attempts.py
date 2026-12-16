@@ -1,0 +1,84 @@
+"""Checks for attempts.py: what the judge said of each candidate, kept per function.
+
+  python -I -m unittest discover -s tools -p test_attempts.py
+
+a temporary store only: nothing of the game, no compiler.
+"""
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import attempts
+
+
+class AttemptsTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self.tmp.name)
+        self.src = self.base / "Thing.cpp"
+        self.src.write_text("//! 0x00100000 f\nvoid f() {}\n", encoding="utf-8")
+        attempts._db = None
+        self.patches = [mock.patch.object(attempts, "folder", lambda: self.base / "knowledge"),
+                        mock.patch.dict(os.environ, {"MATCH_NO_ATTEMPTS": "", "MATCH_TOOL": "test",
+                                                     "MATCH_STRATEGY": "s1"})]
+        for p in self.patches:
+            p.start()
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+        if attempts._db is not None:
+            attempts._db.close()
+        attempts._db = None
+        self.tmp.cleanup()
+
+    def test_key_spellings_are_one_function(self):
+        self.assertEqual(attempts.key("0x00100000"), "code.bin:00100000")
+        self.assertEqual(attempts.key("code.bin:0x100000"), "code.bin:00100000")
+        self.assertEqual(attempts.key("DllField:0x0004CCA4"), "DllField:0004CCA4")
+
+    def test_record_history_best(self):
+        attempts.record(self.src, [("0x00100000", "f")], [("differ", 3, 0, 16)], "cc", "-O3")
+        self.src.write_text("//! 0x00100000 f\nvoid f() { }\n", encoding="utf-8")
+        attempts.record(self.src, [("code.bin:0x00100000", "f")], [("differ", 1, 0, 16)], "cc", "-O3")
+        rows = attempts.history("0x100000")
+        self.assertEqual(len(rows), 2)
+        self.assertEqual({r["tool"] for r in rows}, {"test"})
+        self.assertEqual({r["strategy"] for r in rows}, {"s1"})
+        b = attempts.best("0x00100000")
+        self.assertEqual(b["diffs"], 1)
+        self.assertIn("void f() { }", attempts.source_of(b))
+
+    def test_a_match_is_best(self):
+        attempts.record(self.src, [("0x00100000", "f")], [("differ", 1, 0, 16)], "cc", "-O3")
+        self.src.write_text("void f() {}  // matched\n", encoding="utf-8")
+        attempts.record(self.src, [("0x00100000", "f")], [("match", 0, 0, 16)], "cc", "-O3")
+        self.assertEqual(attempts.best("0x00100000")["status"], "match")
+        self.assertEqual(attempts.open_functions(), [])
+
+    def test_tried_knows_the_same_text(self):
+        text = self.src.read_text(encoding="utf-8")
+        attempts.record(self.src, [("0x00100000", "f")], [("differ", 2, 0, 16)], "cc", "-O3")
+        self.assertEqual(attempts.tried(text, "code.bin:0x00100000", "cc", "-O3"), ("differ", 2, 0, 16))
+        self.assertIsNone(attempts.tried(text + " ", "0x00100000", "cc", "-O3"))
+        self.assertIsNone(attempts.tried(text, "0x00100000", "cc", "-O2"))
+
+    def test_open_functions_closest_first(self):
+        attempts.record(self.src, [("0x00100000", "f"), ("0x00100010", "g")],
+                        [("differ", 5, 0, 16), ("differ", 1, 0, 16)], "cc", "-O3")
+        self.assertEqual([r[0] for r in attempts.open_functions()], ["code.bin:00100010", "code.bin:00100000"])
+
+    def test_turned_off(self):
+        with mock.patch.dict(os.environ, {"MATCH_NO_ATTEMPTS": "1"}):
+            attempts.record(self.src, [("0x00100000", "f")], [("differ", 1, 0, 16)], "cc", "-O3")
+        self.assertEqual(attempts.history("0x00100000"), [])
+
+    def test_never_raises(self):
+        attempts.record(self.base / "missing.cpp", [("0x00100000", "f")], [("error", 0, 0, 0)], "cc", "-O3")
+        self.assertEqual(attempts.history("0x00100000"), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

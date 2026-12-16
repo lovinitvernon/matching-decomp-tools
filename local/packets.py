@@ -365,6 +365,26 @@ def reference_c(rows, listed, out):
     return found
 
 
+def earlier_attempts(w, shown=5):
+    """what was tried at a function before (tools/attempts.py): the tools and strategies, how
+    close each came, and the closest source, so a new attempt starts from there."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    import attempts
+    rows = attempts.history(w)
+    if not rows:
+        return []
+    out = [f"Tried {len(rows)} times before (`python -I tools/attempts.py show {w}`):", ""]
+    for r in rows[:shown]:
+        out.append(f"- {r['status']}, {r['diffs'] or 0} words differ: {r['tool']}"
+                   + (f", {r['strategy']}" if r["strategy"] else "") + f" ({r['path']})")
+    best = attempts.best(w)
+    text = attempts.source_of(best) if best else None
+    if best and best["status"] != "match" and text:
+        out += ["", f"The closest ({best['status']}, {best['diffs']} words differ): start from it, "
+                "do not write it again as it is.", "```cpp", text.rstrip(), "```"]
+    return out + [""]
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--name", required=True)
@@ -513,6 +533,7 @@ def main():
                         text += ["m2c (a reference of what it does, not a draft):", "```c", ref, "```", ""]
                 except Exception:
                     pass
+            text += earlier_attempts(w)
             lines.append(f"{w} agent_{n}")
         (out / f"agent_{n}.md").write_text("\n".join(text), encoding="utf-8", newline="\n")
         print(f"agent_{n}.md: {len(funcs)} functions, {len(chr(10).join(text))} characters")
