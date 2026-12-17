@@ -32,6 +32,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import config
+import itanium
 
 FIELDS = ["module", "start", "end", "body", "mode", "kind", "name", "class", "slot", "method", "library"]
 LIBRARY = config.LIBRARIES           # project.toml's [libraries]: first namespace -> library
@@ -115,6 +116,12 @@ def library_of(name):
     if ns.startswith("switchD_") or ns.startswith("_"):
         return LIBRARY.get(ns, "")
     return LIBRARY.get(ns, "game")
+
+
+def class_library(cls):
+    """the library of a class's name (functions.csv's class): a template class is kept mangled
+    (rtti.py), its library is its demangled name's."""
+    return library_of(itanium.readable(cls) + "::x") if cls else ""
 
 
 def basename(name):
@@ -496,7 +503,7 @@ def main():
         if r["name"] == "nnroControlObject_":
             r["library"] = "sdk"
             continue
-        lib = library_of(r["name"]) or library_of(r["class"] + "::x" if r["class"] else "")
+        lib = library_of(r["name"]) or class_library(r["class"])
         if not lib and r["module"] != "code.bin":
             lib = "game?"
         r["library"] = lib
