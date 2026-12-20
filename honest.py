@@ -22,6 +22,8 @@ what is looked for (the list ALBW ended with, plus what armcc itself reports):
   ifdef       #if / #ifdef / #elif in a source (not a header) on anything but GAME_VERSION,
               the one switch the game had (include/version.h)
   flags       a compiler or flags of its own, not one of config/<version>/flagsets.txt
+              (a line there: `<compiler> <flags>`, or `<name> = <compiler> <flags>` for a
+              set a source names with `set=<name>` on its //! line)
   vtable      a vtable's address stored by hand (a data symbol at a vtable's address point,
               config/<version>/vtables.csv, or _ZTV...): the class is declared with its
               virtual functions and the compiler stores it (AGENTS.md)
@@ -134,7 +136,7 @@ def do_while_0(text):
     return False
 
 
-_allow = _flagsets = None
+_allow = _flagsets = _named = None
 
 
 def allowed(source):
@@ -154,18 +156,46 @@ def allowed(source):
     return {reason for path, reason in _allow if path == rel}
 
 
+def parse_flagsets(text):
+    """({(compiler, flags)}, {name: (compiler, flags)}) of flagsets.txt's text."""
+    known, named = set(), {}
+    for line in text.splitlines():
+        line = line.split("#")[0].strip()
+        if not line:
+            continue
+        name = None
+        words = line.split()
+        if len(words) > 2 and words[1] == "=":
+            name, words = words[0], words[2:]
+        entry = (words[0], " ".join(words[1:]))
+        known.add(entry)
+        if name:
+            named[name] = entry
+    return known, named
+
+
+def load_flagsets():
+    global _flagsets, _named
+    _flagsets, _named = {(config.DEFAULT_CC, " ".join(config.DEFAULT_FLAGS.split()))}, {}
+    path = config.CONFIG / "flagsets.txt"
+    if path.exists():
+        known, _named = parse_flagsets(path.read_text(encoding="utf-8"))
+        _flagsets |= known
+
+
+def flagset(name):
+    """(compiler, flags) of a named line of flagsets.txt; stops on a name it does not have."""
+    if _flagsets is None:
+        load_flagsets()
+    if name not in _named:
+        sys.exit(f"no flag set '{name}' in {config.CONFIG / 'flagsets.txt'}")
+    return _named[name]
+
+
 def flags_known(cc, flags):
     """a compiler and flags of the project: the defaults or a line of flagsets.txt."""
-    global _flagsets
     if _flagsets is None:
-        _flagsets = {(config.DEFAULT_CC, " ".join(config.DEFAULT_FLAGS.split()))}
-        path = config.CONFIG / "flagsets.txt"
-        if path.exists():
-            for line in path.read_text(encoding="utf-8").splitlines():
-                line = line.split("#")[0].strip()
-                if line:
-                    c, _, f = line.partition(" ")
-                    _flagsets.add((c, " ".join(f.split())))
+        load_flagsets()
     # an include path (-I) chooses which headers are read, which the check's cache keys on; it
     # cannot change how the compiler generates code, so it is not a flag of its own here
     flags = re.sub(r"\s-I\s*\S+", "", " " + (flags or config.DEFAULT_FLAGS))

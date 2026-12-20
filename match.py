@@ -2,6 +2,7 @@
 
   python -I tools/match.py show  <where> [words]         the game's code at an address
   python -I tools/match.py check <source> <where> [--sym NAME] [--cc CC] [--flags "..."]
+                                 [--set NAME: a named line of config/<version>/flagsets.txt]
   python -I tools/match.py sweep <source> <where> [--sym NAME]   every compiler x flag set
 
 <where> is an address of code.bin (0x003D6790) or Module:offset (Battle:0x4F508), always the
@@ -896,11 +897,16 @@ def main():
         if name == "check":
             s.add_argument("--cc")
             s.add_argument("--flags")
+            s.add_argument("--set", dest="flagset", help="a named line of flagsets.txt")
             s.add_argument("--keep", help="write the object here")
     a = p.parse_args()
     if a.cmd == "show":
         show(a.where, a.words)
     elif a.cmd == "check":
+        if a.flagset:
+            if a.cc or a.flags:
+                sys.exit("--set names the compiler and the flags: give it without --cc and --flags")
+            a.cc, a.flags = honest.flagset(a.flagset)
         status = check(a.source, a.where, a.sym, a.cc, a.flags, keep=a.keep)[0]
         sys.exit(0 if status == "match" else 1)
     else:
