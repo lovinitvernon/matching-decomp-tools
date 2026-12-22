@@ -69,6 +69,15 @@ FLAG_SETS = [
 ]
 
 
+# the local symbol armcc puts at each jump table (`switch`): of the kind of a function, but a
+# place inside one. the words of an ARM table are absolute addresses made from it
+SWITCH = "__switch$$"
+
+
+def is_switch(sym):
+    return sym["name"] == SWITCH and sym["kind"] == 2 and sym["bind"] == 0
+
+
 class Object:
     """an ELF relocatable as armcc writes it (ELF32, little endian, REL)."""
 
@@ -109,7 +118,7 @@ class Object:
         return b"" if s["kind"] == 8 else self.data[s["off"]:s["off"] + s["size"]]
 
     def functions(self):
-        return [s for s in self.symbols if s["kind"] == 2 and 0 < s["section"] < len(self.sections)]
+        return [s for s in self.symbols if s["kind"] == 2 and 0 < s["section"] < len(self.sections) and not is_switch(s)]
 
     def function(self, wanted=None, hint=None):
         funcs = self.functions()
@@ -126,12 +135,16 @@ class Object:
 
     def body(self, func):
         """(bytes, relocations by offset, thumb) of a function: to the next function of its
-        section or the section's end, so its literal pool is part of it."""
+        section or the section's end, so its literal pool is part of it. the symbol of a jump
+        table's word gets `inside`: where it is in this function."""
         index = func["section"]
         start = func["value"] & ~1
         later = [f["value"] & ~1 for f in self.functions() if f["section"] == index and (f["value"] & ~1) > start]
         end = min(later) if later else self.sections[index]["size"]
         relocs = {off - start: r for off, r in self.relocs.get(index, {}).items() if start <= off < end}
+        for off, (kind, sym) in relocs.items():
+            if is_switch(sym) and sym["section"] == index:
+                relocs[off] = (kind, dict(sym, inside=sym["value"] - start))
         return self.content(index)[start:end], relocs, bool(func["value"] & 1)
 
 
@@ -460,6 +473,15 @@ def compare(image, addr, code, relocs, obj):
                 out.append((off, "diff", f"{theirs:08X} / {mine:08X}"))
             continue
         kind, sym = relocs[off]
+        if kind == R_ARM_ABS32 and "inside" in sym:
+            # a jump table's word: the address of a place in this function, which must be the same
+            wanted = (addr + sym["inside"] + mine) & 0xFFFFFFFF
+            loaded = ("here", theirs) if image.name == "code.bin" else image.reloc(addr + off)
+            if loaded is None or loaded[0] != "here":
+                out.append((off, "diff", f"jump table: the game's word is not an address here ({theirs:08X})"))
+            elif loaded[1] != wanted:
+                out.append((off, "diff", f"jump table: ours goes to {wanted:08X}, the game's to {loaded[1]:08X}"))
+            continue
         name = sym["name"] or obj.sections[sym["section"]]["name"]
         where = symbol_address(sym["name"], image) if sym["name"] else None
         if (kind in BRANCHES and where is not None and where[0] in (None, image.name, image.name[:-4])
