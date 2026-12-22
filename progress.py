@@ -75,6 +75,7 @@ class Keys:
                   config.CONFIG / "flagsets.txt", config.CONFIG / "honest_allow.txt", config.CONFIG / "symbols.txt",
                   config.ROOT / "config" / config.VERSION / "map.csv"):
             judge.update(f.read_bytes() if f.exists() else b"-")
+        judge.update(match.inlined_stamp().encode())
         judge.update(f"{config.DEFAULT_CC}|{config.DEFAULT_FLAGS}|{config.compiler(config.DEFAULT_CC)[0]}".encode())
         self.judge = judge.hexdigest()
         self.table = functable.table()

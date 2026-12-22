@@ -23,6 +23,9 @@ the linker's own changes are modelled, as the game shows them (inlined(), probes
 a bl to a function that only returns is a NOP (`mov r0, r0`) in the game, a bl to a function of
 one plain instruction and a return is that instruction, and a tail call (`b`) to the function
 placed right after is a NOP. the callee must still be named; any other call is compared as one.
+when every call to a function of one instruction was replaced, the linker can leave the function
+itself out, and it has no address to name: a source in src/<program>/inlined/ may then define it
+(dropped()).
 
 Thumb code (functions.csv's mode) is compared half word by half word, a call (bl, or blx
 to ARM code) by its target and a word of the pool like ARM's. the source must be compiled
@@ -362,13 +365,87 @@ def inlined(image, target):
     first = image.word(target)
     if first in returns:
         return NOP
-    if image.word(target + 4) not in returns or first >> 28 != 0xE or first == NOP:
+    return plain_instruction(first, image.word(target + 4))
+
+
+def plain_instruction(first, second):
+    """first, when a function of the two words is one plain instruction and a return, so that
+    the linker writes it in place of a call; else None."""
+    if second not in (BX_LR, MOV_PC_LR) or first >> 28 != 0xE or first in (NOP, BX_LR, MOV_PC_LR):
         return None
     if (first >> 26) & 3 == 3 or (first >> 25) & 7 == 5:      # coprocessor (VFP), branch
         return None
     if (first >> 16) & 0xF == 15 or (first >> 12) & 0xF == 15:  # reads or writes pc
         return None
     return first
+
+
+_INLINED = re.compile(r"^//[ \t]*inlined:[ \t]*(\S+)[ \t]*$", re.M)
+_dropped = {}
+
+
+def inlined_sources(program=None):
+    """the sources of the functions the linker left out: src/<program>/inlined/, of one program
+    (`main` for code.bin) or of all."""
+    return sorted(p for p in (config.ROOT / "src").glob(f"{program or '*'}/inlined/**/*") if p.suffix in (".c", ".cpp"))
+
+
+def inlined_stamp():
+    """a hash of those sources and their headers: every check's result depends on them."""
+    import hashlib
+    h = hashlib.sha1()
+    for p in inlined_sources():
+        h.update(p.relative_to(config.ROOT).as_posix().encode())
+        h.update(header_key(os.path.normcase(os.path.abspath(str(p)))).encode())
+    return h.hexdigest()
+
+
+def has_copy(image, first):
+    """whether a function of the game is that instruction and a return."""
+    module = image.name[:-4] if image.name.endswith(".cro") else image.name
+    for start, entry in functable.table().get(module, {}).items():
+        if entry[2] == "arm":
+            at = image.translate(start)
+            if at is not None and image.word(at) == first and image.word(at + 4) in (BX_LR, MOV_PC_LR):
+                return True
+    return False
+
+
+def dropped(image, name):
+    """the instruction of a function that the game has only where the linker inlined it, else
+    None. a source of src/<program>/inlined/ defines it, under a line `// inlined: <symbol>`. it
+    must compile (the project's compiler and flags) to one plain instruction and a return, by
+    the same rules as inlined(), without a trick (honest.py); and no function of the game may
+    be that instruction and a return, for then that one is the callee and is to be named."""
+    key = (image.name, image.version, name)
+    if key not in _dropped:
+        _dropped[key] = None
+        program = "main" if image.name == "code.bin" else image.name[:-4]
+        for source in inlined_sources(program):
+            if name not in _INLINED.findall(source.read_text(encoding="utf-8", errors="replace")):
+                continue
+            first = one_instruction(source, name)
+            if first is not None and functable.table() and not has_copy(image, first):
+                _dropped[key] = first
+            break
+    return _dropped[key]
+
+
+def one_instruction(source, name):
+    """the instruction of a function of a source that is only that and a return, else None."""
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "unit.o"
+        ok, log = compile_source(source, config.DEFAULT_CC, config.DEFAULT_FLAGS, out)
+        if not ok or honest.reasons(source, log, config.DEFAULT_CC, config.DEFAULT_FLAGS):
+            return None
+        obj = Object(out)
+    found = [f for f in obj.functions() if f["name"] == name]
+    if len(found) != 1:
+        return None
+    code, relocs, thumb = obj.body(found[0])
+    if thumb or relocs or len(code) != 8:
+        return None
+    return plain_instruction(*struct.unpack("<2I", code))
 
 
 def compare(image, addr, code, relocs, obj):
@@ -395,6 +472,12 @@ def compare(image, addr, code, relocs, obj):
                 # a tail call to the function the linker put right after this one: the
                 # branch to the next word is a NOP (in the game's own code no `b` to the next
                 # word is left, and 773 functions end in a NOP)
+                continue
+        if (kind in BRANCHES and where is None and sym["name"] and sym["section"] == 0
+                and (mine & 0x0F000000) == 0x0B000000 and (theirs & 0x0E000000) != 0x0A000000):
+            # a bl to a function the game has no copy of, only its instruction here
+            put = dropped(image, sym["name"])
+            if put is not None and theirs == (mine & 0xF0000000) | (put & 0x0FFFFFFF):
                 continue
         if kind in BRANCHES:
             # same condition and bl/b; a bl to Thumb code is linked as blx
@@ -576,7 +659,8 @@ def check(source, where, sym=None, cc=None, flags=None, quiet=False, keep=None, 
 # results of check_many kept in build/<version>/check_cache/, by what they depend on: the
 # source and every header it includes, the compiler and flags, the version, the functions'
 # entries in the table, and what the judge reads (this file, honest.py, config.py, the flag
-# sets, the allowed tricks, symbols.txt, the vtables and the destructors' names). a tool that
+# sets, the allowed tricks, symbols.txt, the vtables and the destructors' names, the sources of
+# src/<program>/inlined/). a tool that
 # checks the same candidate again gets its result without a compile.
 _INCLUDE = re.compile(r'^\s*#\s*include\s*"([^"]+)"', re.M)
 _stamp = None
@@ -600,6 +684,7 @@ def judge_stamp():
                 for r in csv.DictReader(f):
                     if r["method"].startswith("~"):
                         h.update(f"{r['module']}:{r['start']}:{r['class']}|".encode())
+        h.update(inlined_stamp().encode())
         _stamp = h.hexdigest()
     return _stamp
 
