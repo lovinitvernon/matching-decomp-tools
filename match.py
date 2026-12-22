@@ -19,6 +19,10 @@ unverified, and the function is then 'match?' and not 'match'. the function
 must also be as long as the game's (config/<version>/functions.csv, from
 tools/functable.py): a source that compiles to the first part of it differs.
 
+a word whose symbol the linker resolved to a fixed address has no relocation left in a module.
+a line `NAME = absolute:0x30000000` of symbols.txt names such a symbol: the game's word must then
+be that number plus the source's addend, and must not be one the loader fills (absolute_word()).
+
 the linker's own changes are modelled, as the game shows them (inlined(), probes/linkinline):
 a bl to a function that only returns is a NOP (`mov r0, r0`) in the game, a bl to a function of
 one plain instruction and a return is that instruction, and a tail call (`b`) to the function
@@ -170,11 +174,13 @@ def locate(text):
 
 
 _symbols = None
+_absolute = {}       # the symbols of symbols.txt with a fixed address, by name
 _exports = None
 
 
-def symbol_address(name, image):
-    """(module or None, address) of a symbol, or None when it has none."""
+def load_symbols():
+    """reads config/<version>/symbols.txt once: the places in a program, and the fixed addresses
+    (`NAME = absolute:0x...`), which are in none and the same in every version."""
     global _symbols
     if _symbols is None:
         _symbols = {}
@@ -182,8 +188,22 @@ def symbol_address(name, image):
         if path.exists():
             for line in path.read_text(encoding="utf-8").splitlines():
                 m = re.match(r"\s*([^#\s=]+)\s*=\s*(?:([\w.]+):)?(?:0x)?([0-9A-Fa-f]+)", line)
-                if m:
+                if m and m.group(2) == "absolute":
+                    _absolute[m.group(1)] = int(m.group(3), 16)
+                elif m:
                     _symbols[(m.group(2), m.group(1))] = int(m.group(3), 16)
+
+
+def absolute_address(sym):
+    """the fixed address symbols.txt gives a symbol the source only declares, or None. one the
+    source defines has a place of its own and never gets it."""
+    load_symbols()
+    return _absolute.get(sym["name"]) if sym["name"] and sym["section"] == 0 else None
+
+
+def symbol_address(name, image):
+    """(module or None, address) of a symbol, or None when it has none."""
+    load_symbols()
     prog = image.name[:-4] if image.name.endswith(".cro") else image.name
     for module in (prog, None):
         if (module, name) in _symbols:
@@ -462,6 +482,17 @@ def one_instruction(source, name):
     return plain_instruction(*struct.unpack("<2I", code))
 
 
+def absolute_word(image, at, name, wanted):
+    """what is wrong with the game's word at `at`, for a symbol with a fixed address (None: nothing).
+    the linker wrote the number itself, so the loader must not write the word."""
+    theirs = image.word(at)
+    if image.reloc(at) is not None:
+        return f"address of {name}: a fixed address, the game's word is relocated"
+    if theirs != wanted:
+        return f"address of {name}: {wanted:08X}, the game's is {theirs:08X}"
+    return None
+
+
 def compare(image, addr, code, relocs, obj):
     """[(offset, kind, text)] of what differs or is unverified; kind is 'diff' or 'open'."""
     out = []
@@ -483,6 +514,12 @@ def compare(image, addr, code, relocs, obj):
                 out.append((off, "diff", f"jump table: ours goes to {wanted:08X}, the game's to {loaded[1]:08X}"))
             continue
         name = sym["name"] or obj.sections[sym["section"]]["name"]
+        fixed = absolute_address(sym) if kind == R_ARM_ABS32 else None
+        if fixed is not None:
+            wrong = absolute_word(image, addr + off, name, (fixed + mine) & 0xFFFFFFFF)
+            if wrong:
+                out.append((off, "diff", wrong))
+            continue
         where = symbol_address(sym["name"], image) if sym["name"] else None
         if (kind in BRANCHES and where is not None and where[0] in (None, image.name, image.name[:-4])
                 and theirs != mine):
