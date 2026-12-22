@@ -68,8 +68,9 @@ class DroppedTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.addCleanup(match._dropped.clear)
 
-    def compare(self, mine, theirs, name=SETTER, words=None, section=0):
+    def compare(self, mine, theirs, name=SETTER, words=None, section=0, program="code.bin"):
         image = Image({0x1000: theirs, **(words or {})})
+        image.name = program
         symbol = dict(name=name, section=section, bind=1, value=0)
         return match.compare(image, 0x1000, struct.pack("<I", mine), {0: (match.R_ARM_CALL, symbol)}, Unit)
 
@@ -109,6 +110,14 @@ class DroppedTests(unittest.TestCase):
         folder.mkdir(parents=True)
         self.source.rename(folder / "Unit.cpp")
         self.assertEqual(self.compare(BL, STORE)[0][1], "diff")
+
+    def test_a_module_has_its_own_folder(self):
+        folder = Path(self.tmp.name) / "src" / "DllUnit" / "inlined"
+        folder.mkdir(parents=True)
+        self.source.rename(folder / "Unit.cpp")
+        self.table["DllUnit"] = {0x1000: (0x1010, 16, "arm", "")}
+        for program in ("DllUnit", "DllUnit.cro"):
+            self.assertEqual(self.compare(BL, STORE, program=program), [])
 
     def test_the_stamp_follows_the_source(self):
         before = match.inlined_stamp()

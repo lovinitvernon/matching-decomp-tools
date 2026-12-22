@@ -420,7 +420,8 @@ def dropped(image, name):
     key = (image.name, image.version, name)
     if key not in _dropped:
         _dropped[key] = None
-        program = "main" if image.name == "code.bin" else image.name[:-4]
+        module = image.name[:-4] if image.name.endswith(".cro") else image.name
+        program = "main" if module == "code.bin" else module
         for source in inlined_sources(program):
             if name not in _INLINED.findall(source.read_text(encoding="utf-8", errors="replace")):
                 continue
