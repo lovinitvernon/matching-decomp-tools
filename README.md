@@ -1,35 +1,62 @@
 # matching-decomp-tools
 
-Tools for byte-matching decompilations of ARM games built with armcc (ARM's C/C++ compiler),
-first made for Pokémon Ultra Sun and Ultra Moon (3DS). The compiler is the judge: a function is
-matched when armcc turns its source into the game's bytes.
+**Tools that check whether C++ code turns back into the exact bytes of a 3DS game.**
 
-The tools hold no game data. They work on a decomp project: the folder with a `project.toml`
-(the current folder or one above it, or the one `MATCH_PROJECT` names). What is one person's
-machine (the paths of Ghidra, IDA's databases, m2c) goes in a `project.local.toml` beside it,
-kept out of git; its keys take the place of `project.toml`'s. Use them as that
-project's `tools/` folder (a git submodule), and run them from the project's root:
+[![License: MIT](https://img.shields.io/badge/license-MIT-34d399?labelColor=1b2740)](LICENSE)
+![Python 3.10 or newer](https://img.shields.io/badge/python-3.10%2B-5b9bff?labelColor=1b2740)
+
+> [!NOTE]
+> **This is the copy that [oras-decomp](https://github.com/lovinitvernon/oras-decomp) uses,** the project that recreates the code of Pokémon Alpha Sapphire and Omega Ruby. It is a fork of [Graine25/matching-decomp-tools](https://github.com/Graine25/matching-decomp-tools), first made for Ultra Sun and Ultra Moon.
+>
+> **Want to help with the game's code?** Go to [oras-decomp](https://github.com/lovinitvernon/oras-decomp). It brings these tools with it, so you do not need to download them here.
+
+## What is this?
+
+A **matching decompilation** writes a game's code again in C++, so that the original compiler turns it into the same bytes. These tools do the checking and take over the boring parts:
+
+- **The judge** compiles your code and compares it with the game, byte by byte.
+- **The honesty check** finds code that only gets the right bytes with a trick.
+- **The map makers** find where functions start and end, and which class they belong to.
+- **The writers** make simple functions by themselves and keep only the ones that match.
+
+They work for games built with **armcc**, ARM's C and C++ compiler. They hold no game data: you bring your own copy of the game.
+
+## Try it
+
+Use the tools inside a decomp project, as its `tools/` folder, and run them from the project's main folder:
 
 ```sh
 python -I tools/match.py check src/main/Foo.cpp 0x003D6790 --sym sub_003D6790
-python -I tools/refresh.py            # the whole chain, after new sources
+python -I tools/refresh.py            # check everything again, after new sources
 ```
 
-## The project they work on
+`MATCH` is the only answer that counts.
 
-```
-project.toml          versions, compiler, flags, libraries (see project.example.toml)
-project.local.toml    your machine's paths, out of git (optional)
-orig/<version>/       the game's files, your own copy: exefs/code.bin, exheader.bin, romfs/*.cro
-toolchain/armcc/      the compilers (decomp.me's armcc builds)
-config/<version>/     the tables the tools write and read (functions.csv, classes.csv, ...)
-src/, include/        the decomp
-build/                what the tools write that is not kept
-```
+**You need:**
+
+- Windows (the tools run `armcc.exe` directly)
+- Python 3.10 or newer, with `capstone` 5 (`pip install capstone`)
+- the armcc builds of [decompme/compilers](https://github.com/decompme/compilers), in the project's `toolchain/` folder
+- your own copy of the game, extracted
+- only for some tools: Ghidra 12 with pyghidra (`functable.py`), or IDA 9 with idalib (`local/ida.py`)
+
+Starting a new project? [CLAUDE.md](CLAUDE.md) explains the setup step by step. It is written for AI agents, but people can follow it too.
 
 ## The tools
 
-The judge and the chain:
+The ones you will use most:
+
+| Tool | What it does |
+| --- | --- |
+| `match.py` | Shows a function, and checks your code against it |
+| `honest.py` | Finds tricks |
+| `progress.py` | Counts what matches |
+| `refresh.py` | Runs all the steps in order |
+
+Open a part to see every tool in it, with the details:
+
+<details>
+<summary><b>Checking and progress</b></summary>
 
 | Tool | What |
 | --- | --- |
@@ -39,7 +66,10 @@ The judge and the chain:
 | `versions.py` | maps another version of the game onto the main one, function by function |
 | `objexport.py` | objects for [objdiff](https://github.com/encounter/objdiff): each source compiled (base), and the game's functions it names as an object of their own (target: the bytes, the base's symbol and section names, the relocations the linker resolved put back); `objdiff.json`, and `--report` runs `objdiff-cli report` |
 
-The function table:
+</details>
+
+<details>
+<summary><b>Finding functions</b></summary>
 
 | Tool | What |
 | --- | --- |
@@ -49,7 +79,10 @@ The function table:
 | `unreached.py` | starts hidden after code the function before never reaches |
 | `bounds.py` | the scope of unnamed functions from the order of the names (armlink sorts sections) |
 
-The structure, from the game's own code and RTTI:
+</details>
+
+<details>
+<summary><b>Finding classes and types</b></summary>
 
 | Tool | What |
 | --- | --- |
@@ -59,7 +92,10 @@ The structure, from the game's own code and RTTI:
 | `typecontext.py` | a C context of the classes for a decompiler (m2c, IDA, Ghidra): a struct per class with its members, its vtable as a struct of the slots' names, prototypes with `this` typed and as many parameters as the code reads |
 | `headers.py` | a header per class: bases, virtual functions by slot, members (offsets checked by the compiler), `X();` when the class has a constructor that reads nothing but `this`; the overrides of a secondary base's virtual functions (the new primary slot whose body is the thunk's), with that base's name and signature; members a person gives in `config/<version>/members.csv` (with the evidence) over the guessed ones; a hand-written header's slots and size followed by the classes built on it |
 
-Writing functions without a person:
+</details>
+
+<details>
+<summary><b>Writing functions automatically</b></summary>
 
 | Tool | What |
 | --- | --- |
@@ -70,6 +106,11 @@ Writing functions without a person:
 | `twins.py`, `copies.py` | a matched source tried at functions with the same code (other constants, other modules) |
 | `attempts.py` | every candidate the judge compiled, kept per function (tool, strategy, result, words that differ, the source by its hash) in `[paths] knowledge`: `show`, `best`, `stats`, `open`; `local/packets.py` adds a function's earlier attempts |
 | `units.py` | a file per translation unit, from the static initializers |
+
+</details>
+
+<details>
+<summary><b>3DS files, C++ names, helpers and the check cache</b></summary>
 
 3DS: `cro.py` (CRO modules: segments, relocations, imports, exports).
 
@@ -100,10 +141,27 @@ objdiff shows fewer functions as the same than `match.py` does: it has no model 
 changed (a call the linker made a NOP is a `bl` in the object and a `mov r0, r0` in the game), so
 it is a viewer and a report; `match.py` is the judge.
 
-## Needs
+</details>
 
-Python 3.10 or later, `capstone` 5, the armcc builds of decomp.me in the project's `toolchain/`.
-Ghidra 12 with pyghidra for `functable.py`; IDA 9 with idalib for `local/ida.py` (optional).
+## The project they work on
+
+A project is a folder with a `project.toml`. The tools look for it in the current folder or one above it, or in the folder that `MATCH_PROJECT` names. Paths that exist only on your PC (Ghidra, IDA's databases, m2c) go in a `project.local.toml` beside it, kept out of git; its keys take the place of `project.toml`'s.
+
+```
+project.toml          versions, compiler, flags, libraries (see project.example.toml)
+project.local.toml    your machine's paths, out of git (optional)
+orig/<version>/       the game's files, your own copy: exefs/code.bin, exheader.bin, romfs/*.cro
+toolchain/armcc/      the compilers (decomp.me's armcc builds)
+config/<version>/     the tables the tools write and read (functions.csv, classes.csv, ...)
+src/, include/        the decomp
+build/                what the tools write that is not kept
+```
+
+## Help out
+
+- **Found a wrong result?** Open an [issue](https://github.com/lovinitvernon/matching-decomp-tools/issues) with the command and what it printed. Never attach game files or the game's code.
+- **Want to change a tool?** Read the rules in [CLAUDE.md](CLAUDE.md) first.
+- **Ask or say hi** on the [Discord](https://discord.gg/ZtCZ435WhP) of oras-decomp and eonRS.
 
 ## Rules the tools keep
 
@@ -113,6 +171,7 @@ the game and public tools, nothing else.
 
 ## Credits
 
+- [Graine25/matching-decomp-tools](https://github.com/Graine25/matching-decomp-tools): the original of these tools.
 - [decomp.me](https://decomp.me) and [decompme/compilers](https://github.com/decompme/compilers):
   the armcc builds the tools compile with. armcc (ARM Compiler) is Arm's.
 - [Capstone](https://www.capstone-engine.org/) (BSD): the disassembler every tool reads code with.
