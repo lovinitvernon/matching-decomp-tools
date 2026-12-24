@@ -6,7 +6,7 @@
 ![Python 3.10 or newer](https://img.shields.io/badge/python-3.10%2B-5b9bff?labelColor=1b2740)
 
 > [!NOTE]
-> **This is the copy that [oras-decomp](https://github.com/lovinitvernon/oras-decomp) uses,** the project that recreates the code of Pokémon Alpha Sapphire and Omega Ruby. It is a fork of [Graine25/matching-decomp-tools](https://github.com/Graine25/matching-decomp-tools), first made for Ultra Sun and Ultra Moon.
+> **This is the copy that [oras-decomp](https://github.com/lovinitvernon/oras-decomp) uses,** the project that recreates the code of Pokémon Alpha Sapphire and Omega Ruby. The tools were first made by [ShiromiyaG](https://github.com/ShiromiyaG/matching-decomp-tools) for Ultra Sun and Ultra Moon. This copy was forked from [Graine25's](https://github.com/Graine25/matching-decomp-tools).
 >
 > **Want to help with the game's code?** Go to [oras-decomp](https://github.com/lovinitvernon/oras-decomp). It brings these tools with it, so you do not need to download them here.
 
@@ -171,7 +171,8 @@ the game and public tools, nothing else.
 
 ## Credits
 
-- [Graine25/matching-decomp-tools](https://github.com/Graine25/matching-decomp-tools): the original of these tools.
+- [ShiromiyaG/matching-decomp-tools](https://github.com/ShiromiyaG/matching-decomp-tools): the original of these tools.
+- [Graine25/matching-decomp-tools](https://github.com/Graine25/matching-decomp-tools): the fork this copy comes from.
 - [decomp.me](https://decomp.me) and [decompme/compilers](https://github.com/decompme/compilers):
   the armcc builds the tools compile with. armcc (ARM Compiler) is Arm's.
 - [Capstone](https://www.capstone-engine.org/) (BSD): the disassembler every tool reads code with.
