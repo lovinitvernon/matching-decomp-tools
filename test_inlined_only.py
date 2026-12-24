@@ -11,6 +11,7 @@ import config  # noqa: E402
 import match  # noqa: E402
 
 STORE, OTHER = 0xE5801004, 0xE5801008      # str r1, [r0, #4] / #8
+VECTOR = 0xEC800A03                        # vstmia r0, {s0, s1, s2}
 BL, BLNE, B = 0xEBFFFFFE, 0x1BFFFFFE, 0xEAFFFFFE
 SETTER = "_ZN4Unit3SetEj"
 
@@ -37,10 +38,25 @@ class PlainInstructionTests(unittest.TestCase):
         self.assertEqual(match.plain_instruction(STORE, match.BX_LR), STORE)
         self.assertEqual(match.plain_instruction(STORE, match.MOV_PC_LR), STORE)
 
+    def test_a_load_or_store_of_single_registers(self):
+        for first in (VECTOR,                                # vstmia r0, {s0, s1, s2}
+                      0xEC900A03,                            # vldmia r0, {s0, s1, s2}
+                      0xED900A08, 0xED800A08,                # vldr / vstr s0, [r0, #0x20]
+                      0xED000A01,                            # vstr s0, [r0, #-4]
+                      0xEDC0FA01):                           # vstr s31, [r0, #4]
+            self.assertEqual(match.plain_instruction(first, match.BX_LR), first, hex(first))
+
     def test_what_the_linker_does_not_inline(self):
         for first, second in ((STORE, STORE), (match.NOP, match.BX_LR), (match.BX_LR, match.BX_LR),
                               (0x15801004, match.BX_LR),     # a condition
-                              (0xED900A01, match.BX_LR),     # VFP
+                              (0xEE300A20, match.BX_LR),     # VFP arithmetic (vadd s0, s0, s1)
+                              (0xEE100A10, match.BX_LR),     # vmov r0, s0
+                              (0xEC410A10, match.BX_LR),     # vmov s0, s1, r0, r1
+                              (0xED900B02, match.BX_LR),     # double: vldr d0, [r0, #8]
+                              (0xECC00B20, match.BX_LR),     # double: vstmia r0, {d16-d31}
+                              (0xED9F0A01, match.BX_LR),     # vldr s0, [pc, #4]
+                              (0x1D800A01, match.BX_LR),     # a condition (vstrne)
+                              (VECTOR, VECTOR),              # no return
                               (0xEB000000, match.BX_LR),     # a call
                               (0xE59F0004, match.BX_LR),     # reads pc
                               (0xE1A0F001, match.BX_LR)):    # writes pc
@@ -76,6 +92,18 @@ class DroppedTests(unittest.TestCase):
 
     def test_the_instruction_in_place_of_the_call_is_accepted(self):
         self.assertEqual(self.compare(BL, STORE), [])
+
+    def test_a_vectors_constructor_in_place_of_the_call_is_accepted(self):
+        self.compiled = VECTOR
+        self.assertEqual(self.compare(BL, VECTOR), [])
+        self.assertEqual(self.compare(BL, 0xEC810A03)[0][1], "diff")     # through r1
+        self.assertEqual(self.compare(BL, 0xEC800A02)[0][1], "diff")     # two registers
+        self.assertEqual(self.compare(B, VECTOR)[0][1], "diff")
+
+    def test_a_vectors_constructor_that_the_game_has_differs(self):
+        self.compiled = VECTOR
+        self.table["code.bin"][0x2000] = (0x2008, 8, "arm", "")
+        self.assertEqual(self.compare(BL, VECTOR, words={0x2000: VECTOR, 0x2004: match.BX_LR})[0][1], "diff")
 
     def test_the_condition_of_the_call_is_kept(self):
         self.assertEqual(self.compare(BLNE, (STORE & 0x0FFFFFFF) | 0x10000000), [])

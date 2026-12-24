@@ -395,10 +395,10 @@ def inlined(image, target):
     the linker's branch inlining, as the game shows it (probes/linkinline): no bl of the game
     goes to a function that only returns (1,139 in code.bin, 2,577 in the modules), and only
     21 of some 77,000 go to one of an instruction and a return, those whose instruction is a
-    NOP or VFP; a `b` (a tail call) is never replaced. so a bl to a function that only returns
-    is a NOP, and one to a function of one plain instruction is that instruction, both under
-    the bl's condition (the game has `movmi r0, r0`). a call to another program (an import
-    stub) is a call."""
+    NOP or moves double registers (d16 to d31, a context switch); a `b` (a tail call) is never
+    replaced. so a bl to a function that only returns is a NOP, and one to a function of one
+    plain instruction is that instruction, both under the bl's condition (the game has
+    `movmi r0, r0`). a call to another program (an import stub) is a call."""
     mode = code_mode(image, target & ~1)
     if mode == "thumb":
         return NOP if image.bytes(target & ~1, 2) == b"\x70\x47" else None
@@ -411,11 +411,22 @@ def inlined(image, target):
     return plain_instruction(first, image.word(target + 4))
 
 
+def single_transfer(word):
+    """whether a word is a VFP load or store of single registers (vldr, vstr, vldm, vstm), not
+    relative to pc. the game calls no function that is only one of these, about 30 of them, and
+    has `vstmia r0, {s0, s1, s2}`, a vector's constructor, where its calls are."""
+    return ((word >> 25) & 7 == 6 and (word >> 8) & 0xF == 10  # a transfer, coprocessor 10
+            and word & 0x01A00000 != 0                         # not vmov of two core registers
+            and (word >> 16) & 0xF != 15)
+
+
 def plain_instruction(first, second):
     """first, when a function of the two words is one plain instruction and a return, so that
     the linker writes it in place of a call; else None."""
     if second not in (BX_LR, MOV_PC_LR) or first >> 28 != 0xE or first in (NOP, BX_LR, MOV_PC_LR):
         return None
+    if single_transfer(first):
+        return first
     if (first >> 26) & 3 == 3 or (first >> 25) & 7 == 5:      # coprocessor (VFP), branch
         return None
     if (first >> 16) & 0xF == 15 or (first >> 12) & 0xF == 15:  # reads or writes pc
