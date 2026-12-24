@@ -13,8 +13,9 @@ script that ran, or MATCH_TOOL) and a strategy (MATCH_STRATEGY: free text, e.g. 
 ICommand slot 9"). the source's text is kept once, by its hash, in <knowledge>/sources/, so
 an attempt can be read again and the same text is known to have been tried.
 
-where it is kept: [paths] knowledge in project.toml or project.local.toml (default
-knowledge/, beside project.toml). keep that folder out of git and do not delete it: unlike
+where it is kept: [paths] knowledge in project.toml or project.local.toml, else knowledge/
+beside project.toml; a git worktree without that setting uses the main checkout's, so that all
+worktrees learn from each other (folder()). keep that folder out of git and do not delete it: unlike
 build/<version>/check_cache.sqlite it is not a cache, it is what was learnt. it holds the
 project's own sources and the judge's counts, nothing of the game.
 
@@ -63,8 +64,31 @@ CREATE TABLE IF NOT EXISTS claim (   -- who works on a function: a lease, so two
 _db = None
 
 
+_told = set()
+
+
+def main_checkout(root):
+    """the main checkout of the git worktree at root, or None when root is not a linked worktree
+    (a main checkout, a clone, a submodule, no git)."""
+    try:
+        link = (root / ".git").read_text(encoding="utf-8")
+        gitdir = root / link.partition("gitdir:")[2].strip()
+        common = (gitdir / (gitdir / "commondir").read_text(encoding="utf-8").strip()).resolve()
+    except (OSError, UnicodeDecodeError):       # .git is a folder, or there is no commondir
+        return None
+    return common.parent if common.name == ".git" else None
+
+
 def folder():
-    return config.PATHS.get("knowledge", config.ROOT / "knowledge")
+    if "knowledge" in config.PATHS:
+        return config.PATHS["knowledge"]
+    own, main = config.ROOT / "knowledge", main_checkout(config.ROOT)
+    if main is None or not (main / "project.toml").exists():
+        return own
+    if own not in _told and (own / "attempts.sqlite").exists():
+        _told.add(own)
+        print(f"attempts: WARNING: {own} holds attempts of its own; new ones go to {main / 'knowledge'}", file=sys.stderr)
+    return main / "knowledge"
 
 
 def db():

@@ -4,6 +4,7 @@
 
 a temporary store only: nothing of the game, no compiler.
 """
+import io
 import os
 import tempfile
 import unittest
@@ -122,6 +123,53 @@ class AttemptsTests(unittest.TestCase):
     def test_never_raises(self):
         attempts.record(self.base / "missing.cpp", [("0x00100000", "f")], [("error", 0, 0, 0)], "cc", "-O3")
         self.assertEqual(attempts.history("0x00100000"), [])
+
+
+class FolderTests(unittest.TestCase):
+    """where the attempts are kept: one store for the main checkout and all its worktrees."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.main, self.tree = Path(tmp.name).resolve() / "main", Path(tmp.name).resolve() / "tree"
+        gitdir = self.main / ".git" / "worktrees" / "tree"
+        for folder in (gitdir, self.tree):
+            folder.mkdir(parents=True)
+        for root in (self.main, self.tree):
+            (root / "project.toml").write_text("", encoding="utf-8")
+        (gitdir / "commondir").write_text("../..\n", encoding="utf-8")
+        (self.tree / ".git").write_text(f"gitdir: {gitdir.as_posix()}\n", encoding="utf-8")
+        attempts._told.clear()
+
+    def folder(self, root, paths=None):
+        with mock.patch.object(attempts.config, "ROOT", root), mock.patch.object(attempts.config, "PATHS", paths or {}):
+            return attempts.folder()
+
+    def test_the_main_checkout_keeps_its_own(self):
+        self.assertEqual(self.folder(self.main), self.main / "knowledge")
+
+    def test_a_worktree_uses_the_main_checkouts(self):
+        self.assertEqual(self.folder(self.tree), self.main / "knowledge")
+
+    def test_the_setting_wins(self):
+        for root in (self.main, self.tree):
+            self.assertEqual(self.folder(root, {"knowledge": Path("elsewhere")}), Path("elsewhere"))
+
+    def test_a_worktree_with_a_store_of_its_own_is_told_once(self):
+        (self.tree / "knowledge").mkdir()
+        (self.tree / "knowledge" / "attempts.sqlite").write_bytes(b"")
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            self.assertEqual(self.folder(self.tree), self.main / "knowledge")
+            self.folder(self.tree)
+        self.assertEqual(err.getvalue().count("WARNING"), 1)
+
+    def test_a_submodule_a_clone_and_a_foreign_repository_keep_their_own(self):
+        (self.main / "project.toml").unlink()                       # the main checkout is no project
+        self.assertEqual(self.folder(self.tree), self.tree / "knowledge")
+        (self.main / ".git" / "worktrees" / "tree" / "commondir").unlink()      # as in a submodule
+        self.assertEqual(self.folder(self.tree), self.tree / "knowledge")
+        (self.tree / ".git").unlink()
+        self.assertEqual(self.folder(self.tree), self.tree / "knowledge")
 
 
 if __name__ == "__main__":
