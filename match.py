@@ -33,7 +33,7 @@ one plain instruction and a return is that instruction, and a tail call (`b`) to
 placed right after is a NOP. the callee must still be named; any other call is compared as one.
 when every call to a function of one instruction was replaced, the linker can leave the function
 itself out, and it has no address to name: a source in src/<program>/inlined/ may then define it
-(dropped()).
+(dropped()). the same goes for a function that only returns, in a program that holds none.
 
 Thumb code (functions.csv's mode) is compared half word by half word, a call (bl, or blx
 to ARM code) by its target and a word of the pool like ARM's. the source must be compiled
@@ -465,12 +465,30 @@ def has_copy(image, first):
     return False
 
 
+def has_empty(image):
+    """whether the game's program holds a function that only returns, ARM or Thumb. an entry that
+    cannot be read counts as one."""
+    module = image.name[:-4] if image.name.endswith(".cro") else image.name
+    for start, entry in functable.table().get(module, {}).items():
+        at = image.translate(start & ~1)
+        if at is None:
+            return True
+        if entry[2] == "arm":
+            if image.word(at) in (BX_LR, MOV_PC_LR):
+                return True
+        elif image.word(at & ~3) >> (8 * (at & 2)) & 0xFFFF == 0x4770:
+            return True
+    return False
+
+
 def dropped(image, name):
     """the instruction of a function that the game has only where the linker inlined it, else
     None. a source of src/<program>/inlined/ defines it, under a line `// inlined: <symbol>`. it
     must compile (the project's compiler and flags) to one plain instruction and a return, by
     the same rules as inlined(), without a trick (honest.py); and no function of the game may
-    be that instruction and a return, for then that one is the callee and is to be named."""
+    be that instruction and a return, for then that one is the callee and is to be named.
+    a function that only returns is a NOP in place of the call; it is accepted only where the
+    program holds no function that only returns (has_empty())."""
     key = (image.name, image.version, name)
     if key not in _dropped:
         _dropped[key] = None
@@ -480,14 +498,18 @@ def dropped(image, name):
             if name not in _INLINED.findall(source.read_text(encoding="utf-8", errors="replace")):
                 continue
             first = one_instruction(source, name)
-            if first is not None and functable.table() and not has_copy(image, first):
+            if first == NOP:
+                if functable.table().get(module) and not has_empty(image):
+                    _dropped[key] = NOP
+            elif first is not None and functable.table() and not has_copy(image, first):
                 _dropped[key] = first
             break
     return _dropped[key]
 
 
 def one_instruction(source, name):
-    """the instruction of a function of a source that is only that and a return, else None."""
+    """the instruction of a function of a source that is only that and a return, NOP for one that
+    only returns, else None."""
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "unit.o"
         ok, log = compile_source(source, config.DEFAULT_CC, config.DEFAULT_FLAGS, out)
@@ -498,7 +520,11 @@ def one_instruction(source, name):
     if len(found) != 1:
         return None
     code, relocs, thumb = obj.body(found[0])
-    if thumb or relocs or len(code) != 8:
+    if thumb or relocs:
+        return None
+    if len(code) == 4 and struct.unpack("<I", code)[0] in (BX_LR, MOV_PC_LR):
+        return NOP
+    if len(code) != 8:
         return None
     return plain_instruction(*struct.unpack("<2I", code))
 

@@ -129,6 +129,36 @@ class DroppedTests(unittest.TestCase):
         self.table["code.bin"][0x2000] = (0x2008, 8, "arm", "")
         self.assertEqual(self.compare(BL, STORE, words={0x2000: STORE, 0x2004: match.BX_LR})[0][1], "diff")
 
+    def test_an_empty_function_that_the_program_has_none_of_is_a_nop(self):
+        self.compiled = match.NOP
+        self.assertEqual(self.compare(BL, match.NOP), [])
+        self.assertEqual(self.compare(BLNE, 0x11A00000), [])
+        self.assertTrue(self.compare(BLNE, match.NOP))
+        self.assertEqual(self.compare(BL, STORE)[0][1], "diff")
+        self.assertEqual(self.compare(B, match.NOP)[0][1], "diff")
+        self.assertEqual(self.compare(BL, 0xEB000010)[0][1], "open")
+
+    def test_an_empty_function_without_the_mark_differs(self):
+        self.compiled = match.NOP
+        self.assertEqual(self.compare(BL, match.NOP, name="_ZN4Unit5OtherEj")[0][1], "diff")
+
+    def test_a_program_with_an_empty_function_gives_no_nop(self):
+        self.compiled = match.NOP
+        for mode, words in (("arm", {0x2000: match.BX_LR}), ("arm", {0x2000: match.MOV_PC_LR}),
+                            ("thumb", {0x2000: 0x00004770})):
+            match._dropped.clear()
+            self.table["code.bin"][0x2000] = (0x2004, 4, mode, "")
+            self.assertEqual(self.compare(BL, match.NOP, words=words)[0][1], "diff")
+        match._dropped.clear()
+        self.table["code.bin"] = {0x1000: (0x1010, 16, "arm", ""), 0x2002: (0x2004, 2, "thumb", "")}
+        self.assertEqual(self.compare(BL, match.NOP, words={0x2000: 0x47701234})[0][1], "diff")
+
+    def test_an_empty_function_needs_the_programs_table(self):
+        self.compiled = match.NOP
+        for self.table in ({}, {"DllOther": {0x1000: (0x1010, 16, "arm", "")}}):
+            match._dropped.clear()
+            self.assertEqual(self.compare(BL, match.NOP)[0][1], "diff")
+
     def test_no_function_table_means_no_exception(self):
         self.table = {}
         self.assertEqual(self.compare(BL, STORE)[0][1], "diff")
