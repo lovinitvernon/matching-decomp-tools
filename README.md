@@ -33,7 +33,7 @@ The judge and the chain:
 
 | Tool | What |
 | --- | --- |
-| `match.py` | compiles a source and compares a function with the game's: relocations checked by symbol, the linker's own changes modelled (a call to an empty function is a NOP, to a one-instruction one that instruction, a tail call to the next function a NOP), C1/D1 as C2/D2, `_ZTV` vtables and virtual destructors (D0, D1/D2) from the RTTI's vtables, Thumb |
+| `match.py` | compiles a source and compares a function with the game's: relocations checked by symbol, the linker's own changes modelled (a call to an empty function is a NOP, to a one-instruction one that instruction, a tail call to the next function a NOP), C1/D1 as C2/D2, `_ZTV` vtables and virtual destructors (D0, D1/D2) from the RTTI's vtables, a module's words with an address of another program (by the program and the address the relocation names), Thumb |
 | `honest.py` | finds the tricks a source can reach the bytes with (weak, volatile, asm, goto, a vtable stored by hand...) |
 | `progress.py`, `status.py`, `refresh.py` | every `//!` function checked (cached), the progress picture, the chain in order |
 | `versions.py` | maps another version of the game onto the main one, function by function |

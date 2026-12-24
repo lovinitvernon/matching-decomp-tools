@@ -23,6 +23,10 @@ a word whose symbol the linker resolved to a fixed address has no relocation lef
 a line `NAME = absolute:0x30000000` of symbols.txt names such a symbol: the game's word must then
 be that number plus the source's addend, and must not be one the loader fills (absolute_word()).
 
+a module's word can hold an address of another module or of the executable: the game's relocation
+names the program and the place. the symbol is then looked up in that program (foreign_place()),
+and the word is the same only if the program and the address plus the addend are.
+
 the linker's own changes are modelled, as the game shows them (inlined(), probes/linkinline):
 a bl to a function that only returns is a NOP (`mov r0, r0`) in the game, a bl to a function of
 one plain instruction and a return is that instruction, and a tail call (`b`) to the function
@@ -53,6 +57,7 @@ import itanium
 import functable
 import honest
 
+WEAK = 2             # a symbol's binding: one that a definition elsewhere replaces (a class's vtable)
 R_ARM_PC24, R_ARM_ABS32, R_ARM_REL32, R_ARM_CALL, R_ARM_JUMP24 = 1, 2, 3, 28, 29
 BRANCHES = (R_ARM_PC24, R_ARM_CALL, R_ARM_JUMP24)
 
@@ -201,14 +206,9 @@ def absolute_address(sym):
     return _absolute.get(sym["name"]) if sym["name"] and sym["section"] == 0 else None
 
 
-def symbol_address(name, image):
-    """(module or None, address) of a symbol, or None when it has none."""
-    load_symbols()
-    prog = image.name[:-4] if image.name.endswith(".cro") else image.name
-    for module in (prog, None):
-        if (module, name) in _symbols:
-            return module, image.translate(_symbols[(module, name)])
-    # the executable's own exported names (static.crs): what the modules import by name
+def exported():
+    """{name: address} of the executable's own exported names (static.crs), read once: what the
+    modules import by name."""
     global _exports
     if _exports is None:
         _exports = {}
@@ -216,8 +216,18 @@ def symbol_address(name, image):
         if static.exists():
             import cro
             _exports = cro.Cro(static).exports()
-    if image.name == "code.bin" and name in _exports:     # a module reaches them by import
-        return (None, image.translate(_exports[name]))
+    return _exports
+
+
+def symbol_address(name, image):
+    """(module or None, address) of a symbol, or None when it has none."""
+    load_symbols()
+    prog = image.name[:-4] if image.name.endswith(".cro") else image.name
+    for module in (prog, None):
+        if (module, name) in _symbols:
+            return module, image.translate(_symbols[(module, name)])
+    if image.name == "code.bin" and name in exported():     # a module reaches them by import
+        return (None, image.translate(exported()[name]))
     # the address in the name, also inside a C++ mangled one (_Z12sub_003D6790Ph)
     m = re.search(r"(?:sub|data|f|t)_(?:[A-Za-z]\w*?_)?([0-9A-Fa-f]{8})", name)
     if m:
@@ -493,6 +503,67 @@ def absolute_word(image, at, name, wanted):
     return None
 
 
+_NAMED_PLACE = re.compile(r"(?:sub|data|f|t)_(?:([A-Za-z]\w*?)_)?([0-9A-Fa-f]{8})")
+
+
+def program_name(image):
+    """the name of a program in the tables: code.bin, or a module's file name without .cro."""
+    return image.name[:-4] if image.name.endswith(".cro") else image.name
+
+
+def foreign_place(name, program):
+    """the main version's address of a symbol in one program, for a word of another program that
+    holds it, or None when it has no place there or more than one. only what names the program
+    counts: a line of symbols.txt with it (one without a program is of the executable), the
+    executable's exports, a class's vtable in the program's rows of vtables.csv, or the address
+    in the name with the module's name before it (none: the executable)."""
+    load_symbols()
+    executable = program == "code.bin"
+    places = {_symbols[key] for key in ((program, name),) + (((None, name),) if executable else ()) if key in _symbols}
+    if executable and name in exported():
+        places.add(exported()[name])
+    if name.startswith("_ZTV"):
+        at = vtable_address(name[4:], program)
+        if at is not None:
+            places.add(at - 8)
+    else:
+        for module, at in _NAMED_PLACE.findall(name):
+            if (module or "code.bin") == program:
+                places.add(int(at, 16))
+    if not places:
+        # C1 and D1 are C2 and D2, as in symbol_address()
+        m = re.fullmatch(r"(_Z.*[CD])1(E.*)", name)
+        return foreign_place(f"{m.group(1)}2{m.group(2)}", program) if m else None
+    return places.pop() if len(places) == 1 else None
+
+
+def foreign_word(image, sym, addend, loaded):
+    """(kind, text) of what is wrong with a word that the loader fills with an address of another
+    program, or None when it is the symbol's. loaded: (module, segment tag, addend), as
+    config.Image.reloc gives it. it is 'open', never a match, while the symbol has no one
+    place: none or two in that program, one in this program too, or a place only this file knows."""
+    name, (source, tag, plus) = sym["name"], loaded
+    text = f"address of {name or 'a place without a name'}: the game takes it from module {source}"
+    other = image.program(source)
+    where = other.tag_address(tag) if other is not None else None
+    if where is None or not name:
+        return "open", text
+    if sym["bind"] == 0 or (sym["section"] != 0 and sym["bind"] != WEAK):
+        return "open", text + ", ours is defined in this file"
+    if where & 1 and other.in_code(where):
+        return "open", text + ", Thumb code"
+    if foreign_place(name, program_name(image)) is not None:
+        return "open", text + ", the symbol has a place in this program too"
+    at = foreign_place(name, program_name(other))
+    if at is None:
+        return "open", text
+    at = other.translate(at)
+    if (at + addend) & 0xFFFFFFFF != (where + plus) & 0xFFFFFFFF:
+        return "diff", (f"address of {name}+{addend:#x} = {program_name(other)}:{at + addend:08X}, "
+                        f"the game's is {program_name(other)}:{where + plus:08X}")
+    return None
+
+
 def compare(image, addr, code, relocs, obj):
     """[(offset, kind, text)] of what differs or is unverified; kind is 'diff' or 'open'."""
     out = []
@@ -585,7 +656,9 @@ def compare(image, addr, code, relocs, obj):
                 if (sym["name"], mine) != loaded[1]:
                     out.append((off, "diff", f"address of {name}+{mine:#x}, the game imports {loaded[1][0]}+{loaded[1][1]:#x}"))
             else:
-                out.append((off, "open", f"address of {name}: the game takes it from module {loaded[1][0]}"))
+                wrong = foreign_word(image, sym, mine, loaded[1])
+                if wrong:
+                    out.append((off, *wrong))
         elif kind == R_ARM_ABS32:
             if where is not None:
                 if (where[1] + mine) & 0xFFFFFFFF != theirs:
@@ -718,7 +791,7 @@ def check(source, where, sym=None, cc=None, flags=None, quiet=False, keep=None, 
 
 # results of check_many kept in build/<version>/check_cache/, by what they depend on: the
 # source and every header it includes, the compiler and flags, the version, the functions'
-# entries in the table, and what the judge reads (this file, honest.py, config.py, the flag
+# entries in the table, and what the judge reads (this file, honest.py, config.py, cro.py, the flag
 # sets, the allowed tricks, symbols.txt, the vtables and the destructors' names, the sources of
 # src/<program>/inlined/). a tool that
 # checks the same candidate again gets its result without a compile.
@@ -733,7 +806,7 @@ def judge_stamp():
         import hashlib
         h = hashlib.sha1()
         tools = Path(__file__).resolve().parent
-        for f in (tools / "match.py", tools / "honest.py", tools / "config.py", tools / "itanium.py",
+        for f in (tools / "match.py", tools / "honest.py", tools / "config.py", tools / "itanium.py", tools / "cro.py",
                   config.CONFIG / "flagsets.txt", config.CONFIG / "honest_allow.txt", config.CONFIG / "symbols.txt",
                   config.CONFIG / "vtables.csv", config.ROOT / "config" / config.VERSION / "map.csv"):
             h.update(f.read_bytes() if f.exists() else b"-")

@@ -171,6 +171,9 @@ def version_map(version, module):
     return _maps[version].get(module[:-4] if module.endswith(".cro") else module, [])
 
 
+_programs = {}       # the images other modules' words point into (Image.program)
+
+
 class Image:
     """a program as loaded: code.bin with the exheader's segments, or a CRO module. version:
     whose files (the main version's by default); its words are read at its own addresses,
@@ -216,6 +219,32 @@ class Image:
             source, symbol, addend = self._imports[addr]
             return ("name", (symbol, addend)) if source is None else ("far", (source, symbol, addend))
         return None
+
+    def program(self, source):
+        """the image, of this version, of the program that a module's import names: '|static|' is
+        the executable, else the name the module calls itself (the file's can differ). None when
+        there is none, or two."""
+        if (self.version, source) not in _programs:
+            import cro
+            if source == "|static|":
+                found = Image("code.bin", self.version)
+            else:
+                paths = cro.names(self.orig / "romfs").get(source, [])
+                found = Image(paths[0].stem, self.version) if len(paths) == 1 else None
+            _programs[self.version, source] = found
+        return _programs[self.version, source]
+
+    def tag_address(self, tag):
+        """a segment tag of another module's import as an address of this program; None for one
+        outside its segments and for a module's .bss, whose addresses are also those of its header."""
+        import cro
+        if not hasattr(self, "_tags"):
+            path = self.orig / "romfs" / ("static.crs" if self.name == "code.bin" else self.name + ".cro")
+            self._tags = cro.Cro(path)
+        at, segment = self._tags.tag(tag), tag & 0xF
+        if at is None or tag >> 4 >= self._tags.segments[segment][1]:
+            return None
+        return None if self.name != "code.bin" and self._tags.segments[segment][2] == 3 else at
 
     def target_kind(self, addr):
         """the kind of segment (0 code, 1 constant data, 2 data, 3 bss) the word at addr points

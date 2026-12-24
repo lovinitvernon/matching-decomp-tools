@@ -71,9 +71,9 @@ class Keys:
         import functable
         judge = hashlib.sha1()
         tools = Path(__file__).resolve().parent
-        for f in (tools / "match.py", tools / "honest.py", tools / "config.py",
+        for f in (tools / "match.py", tools / "honest.py", tools / "config.py", tools / "cro.py",
                   config.CONFIG / "flagsets.txt", config.CONFIG / "honest_allow.txt", config.CONFIG / "symbols.txt",
-                  config.ROOT / "config" / config.VERSION / "map.csv"):
+                  config.CONFIG / "vtables.csv", config.ROOT / "config" / config.VERSION / "map.csv"):
             judge.update(f.read_bytes() if f.exists() else b"-")
         judge.update(match.inlined_stamp().encode())
         judge.update(f"{config.DEFAULT_CC}|{config.DEFAULT_FLAGS}|{config.compiler(config.DEFAULT_CC)[0]}".encode())

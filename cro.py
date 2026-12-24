@@ -106,6 +106,25 @@ class Cro:
         return out
 
 
+_names = {}
+
+
+def names(romfs):
+    """{name as the module calls itself: [paths]} of a romfs folder's modules, from their headers."""
+    romfs = Path(romfs)
+    if romfs not in _names:
+        found = _names[romfs] = {}
+        for path in sorted(romfs.glob("*.cro")):
+            with open(path, "rb") as f:
+                head = f.read(0x88)
+                if len(head) < 0x88 or head[0x80:0x84] != b"CRO0":
+                    continue
+                f.seek(struct.unpack_from("<I", head, 0x84)[0])
+                name = f.read(256).split(b"\0")[0].decode("ascii", "replace")
+            found.setdefault(name, []).append(path)
+    return _names[romfs]
+
+
 def modules(romfs):
     """{name as the module calls itself: Cro} of a romfs folder, static.crs included."""
     out = {}
