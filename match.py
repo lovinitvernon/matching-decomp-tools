@@ -428,6 +428,17 @@ def needs_bridge(branch):
     return op == 0xA and condition != 0xF or op == 0xB and condition < 0xE
 
 
+def linker_stub_target(image, target):
+    """the address an absolute linker stub in code.bin reaches: `ldr pc, [pc, #-4]` (E51FF004)
+    followed by the word the linker filled with the target's address (bit 0 set for Thumb code).
+    None when there is no such stub at target."""
+    in_code = getattr(image, "in_code", None)
+    if (image.name == "code.bin" and in_code is not None and in_code(target)
+            and image.word(target) == 0xE51FF004):
+        return image.word(target + 4)
+    return None
+
+
 def thumb_bridge(image, target, callee):
     """whether target is armlink's inline veneer of a Thumb function: `add ip, pc, #1; bx ip` right
     before it. an ARM `b` cannot change the mode, so a tail call to Thumb code goes there, and a
@@ -654,10 +665,13 @@ def compare(image, addr, code, relocs, obj):
                 put = inlined(image, where[1])
                 if put is not None and theirs == (mine & 0xF0000000) | (put & 0x0FFFFFFF):
                     continue
-            elif mine >> 24 == 0xEA and theirs == NOP and where[1] & ~1 == addr + off + 4:
-                # a tail call to the function the linker put right after this one: the
-                # branch to the next word is a NOP (in the game's own code no `b` to the next
-                # word is left, and 773 functions end in a NOP)
+            elif (mine >> 24 == 0xEA and theirs == NOP
+                  and (where[1] & ~1 == addr + off + 4
+                       or thumb_bridge(image, addr + off + 4, where[1]))):
+                # a tail call to the function the linker put right after this one, or to a Thumb
+                # function right after the veneer it put there (the branch becomes a NOP and the
+                # veneer follows the function): the branch is a NOP (in the game's own code no
+                # `b` to the next word is left, and 773 functions end in a NOP)
                 continue
         if (kind in BRANCHES and where is None and sym["name"] and sym["section"] == 0
                 and (mine & 0x0F000000) == 0x0B000000 and (theirs & 0x0E000000) != 0x0A000000):
@@ -681,7 +695,10 @@ def compare(image, addr, code, relocs, obj):
                     out.append((off, "open", f"branch to {name}: the game's goes to {target:08X}"))
             elif (branch_target(theirs, addr + off) & ~1 != where[1] & ~1
                   and not (needs_bridge(mine) and where[0] in (None, image.name, image.name[:-4])
-                           and thumb_bridge(image, branch_target(theirs, addr + off), where[1]))):
+                           and thumb_bridge(image, branch_target(theirs, addr + off), where[1]))
+                  and not (where[0] is None
+                           and (stub := linker_stub_target(image, branch_target(theirs, addr + off))) is not None
+                           and (stub & ~1) == (where[1] & ~1))):
                 out.append((off, "diff", f"branch to {name} = {where[1]:08X}, the game's goes to {branch_target(theirs, addr + off):08X}"))
         elif kind == R_ARM_ABS32 and image.name != "code.bin":
             # a module's word is filled by the loader: compare with what it would write
