@@ -429,12 +429,13 @@ def needs_bridge(branch):
 
 
 def linker_stub_target(image, target):
-    """the address an absolute linker stub in code.bin reaches: `ldr pc, [pc, #-4]` (E51FF004)
-    followed by the word the linker filled with the target's address (bit 0 set for Thumb code).
-    None when there is no such stub at target."""
+    """the address of the Thumb function an absolute linker stub in code.bin reaches: `ldr pc, [pc, #-4]`
+    (E51FF004) followed by its address with bit 0 set. None when there is no such stub at target.
+    A stub with an even word is no linker stub: these are code.bin's imports, hundreds of different
+    functions whose words all hold one placeholder until the loader fills them."""
     in_code = getattr(image, "in_code", None)
     if (image.name == "code.bin" and in_code is not None and in_code(target)
-            and image.word(target) == 0xE51FF004):
+            and image.word(target) == 0xE51FF004 and image.word(target + 4) & 1):
         return image.word(target + 4)
     return None
 
@@ -696,7 +697,7 @@ def compare(image, addr, code, relocs, obj):
             elif (branch_target(theirs, addr + off) & ~1 != where[1] & ~1
                   and not (needs_bridge(mine) and where[0] in (None, image.name, image.name[:-4])
                            and thumb_bridge(image, branch_target(theirs, addr + off), where[1]))
-                  and not (where[0] is None
+                  and not (needs_bridge(mine) and where[0] in (None, image.name, image.name[:-4])
                            and (stub := linker_stub_target(image, branch_target(theirs, addr + off))) is not None
                            and (stub & ~1) == (where[1] & ~1))):
                 out.append((off, "diff", f"branch to {name} = {where[1]:08X}, the game's goes to {branch_target(theirs, addr + off):08X}"))

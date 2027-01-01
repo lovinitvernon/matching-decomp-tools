@@ -64,6 +64,9 @@ class LinkerStubTests(unittest.TestCase):
         self.assertEqual(match.linker_stub_target(image, STUB), TARGET | 1)
         self.assertIsNone(match.linker_stub_target(Image({}), STUB))
 
+    def test_an_import_is_no_linker_stub(self):
+        self.assertIsNone(match.linker_stub_target(Image({STUB: 0xE51FF004, STUB + 4: TARGET}), STUB))
+
     def found(self, image, ours, sym):
         return [k for _, k, _ in match.compare(image, BASE, ours.to_bytes(4, "little"),
                                                 {0: (match.R_ARM_JUMP24, sym)}, Object)]
@@ -78,10 +81,16 @@ class LinkerStubTests(unittest.TestCase):
         sym = {"name": "sub_00003010", "section": 0, "value": 0, "bind": 1}
         self.assertEqual(self.found(game, branch(0xEA000000, BASE, 0x3010), sym), ["diff"])
 
-    def test_a_stub_word_without_the_thumb_bit_still_matches_arm(self):
+    def test_a_branch_to_an_import_is_not_a_branch_to_its_placeholder(self):
         game = Image({BASE: branch(0xEA000000, BASE, STUB), STUB: 0xE51FF004, STUB + 4: TARGET})
         sym = {"name": "sub_00003000", "section": 0, "value": 0, "bind": 1}
-        self.assertEqual(self.found(game, branch(0xEA000000, BASE, TARGET), sym), [])
+        self.assertEqual(self.found(game, branch(0xEA000000, BASE, TARGET), sym), ["diff"])
+
+    def test_a_plain_bl_does_not_go_through_a_stub(self):
+        """a bl to Thumb code is linked as blx."""
+        game = Image({BASE: branch(0xEB000000, BASE, STUB), STUB: 0xE51FF004, STUB + 4: TARGET | 1})
+        sym = {"name": "sub_00003000", "section": 0, "value": 0, "bind": 1}
+        self.assertEqual(self.found(game, branch(0xEB000000, BASE, TARGET), sym), ["diff"])
 
 
 class TailVeneerTests(unittest.TestCase):
